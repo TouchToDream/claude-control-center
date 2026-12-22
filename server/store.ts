@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS rows (
   tool TEXT,
   tool_use_id TEXT,
   is_error INTEGER NOT NULL DEFAULT 0,
-  via_panel INTEGER NOT NULL DEFAULT 0
+  via_panel INTEGER NOT NULL DEFAULT 0,
+  detail TEXT
 );
 CREATE INDEX IF NOT EXISTS rows_by_session ON rows (session_id, seq);
 CREATE TABLE IF NOT EXISTS outbox (
@@ -112,6 +113,7 @@ type RawRow = {
   tool_use_id: string | null
   is_error: number
   via_panel: number
+  detail: string | null
 }
 
 type RawOutbox = {
@@ -167,6 +169,7 @@ export class Store {
     this.db = new DatabaseSync(path)
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
     this.db.exec(SCHEMA)
+    this.addMissingColumns()
     this.loadSessions()
   }
 
@@ -201,8 +204,8 @@ export class Store {
 
   addRow(row: NewRow): Row | null {
     const inserted = this.get<{ seq: number }>(
-      `INSERT INTO rows (session_id, uuid, ts, agent_id, kind, text, tool, tool_use_id, is_error, via_panel)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO rows (session_id, uuid, ts, agent_id, kind, text, tool, tool_use_id, is_error, via_panel, detail)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (uuid) DO NOTHING
        RETURNING seq`,
       row.sessionId,
@@ -215,6 +218,7 @@ export class Store {
       row.toolUseId,
       row.isError ? 1 : 0,
       row.viaPanel ? 1 : 0,
+      row.detail,
     )
 
     return inserted === undefined ? null : { ...row, seq: inserted.seq }
@@ -503,13 +507,21 @@ export class Store {
     }
   }
 
+  private addMissingColumns(): void {
+    const columns = this.all<{ name: string }>(`SELECT name FROM pragma_table_info('rows')`)
+
+    if (!columns.some(column => column.name === 'detail')) {
+      this.db.exec('ALTER TABLE rows ADD COLUMN detail TEXT')
+    }
+  }
+
   private loadSessions(): void {
     const raw = this.all<{ state: string }>(`SELECT state FROM sessions`)
 
     for (const { state } of raw) {
       const stored = JSON.parse(state) as SessionState
 
-      this.sessions.set(stored.id, { ...blankSession(stored.id, stored.startedAt), ...stored })
+      this.sessions.set(stored.id, { ...blankSession(stored.id, stored.startedAt), ...stored, waitingFor: null })
     }
   }
 
@@ -550,6 +562,7 @@ function toRow(raw: RawRow): Row {
     toolUseId: raw.tool_use_id,
     isError: raw.is_error === 1,
     viaPanel: raw.via_panel === 1,
+    detail: raw.detail,
   }
 }
 

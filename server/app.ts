@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
@@ -13,8 +13,11 @@ import type { QuickButton } from './buttons.ts'
 import { absolutePath, isSafePath, openInIde, readDiff } from './changes.ts'
 import { checkVerdict, commandPatterns, describeCheck, parseCheckProgress, toolName } from './checks.ts'
 import { applyCheckProgress, applyEvents, applyTestProgress, finishRun } from './ingest.ts'
+import { TERMINAL_WAITS } from './events.ts'
 import { Notifier, NOTIFY_EVENTS } from './notifier.ts'
 import type { NotifyEvent } from './notifier.ts'
+import { permissionAsk, permissionDecision } from './permission.ts'
+import type { PermissionInput } from './permission.ts'
 import { parseTestOutput } from './progress.ts'
 import { readRegistry } from './registry.ts'
 import type { RegistryEntry } from './registry.ts'
@@ -51,7 +54,9 @@ const EXIT_COMMAND = '/exit'
 const MODEL_CHOICES: readonly (string | null)[] = [null, 'fable', 'opus', 'sonnet', 'haiku']
 const EFFORT_CHOICES: readonly (string | null)[] = [null, 'low', 'medium', 'high', 'xhigh', 'max']
 const TICK_MS = 1000
-const REGISTRY_EVERY_TICKS = 3
+const CLIENT_BACKLOG_LIMIT = 8 * 1024 * 1024
+const PERMISSION_GRACE_MS = 3000
+const DONE_MINUTES_LIMIT = 240
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -83,6 +88,9 @@ export type AppOptions = {
   registry?: () => RegistryEntry[]
   resume?: (cwd: string, sessionId: string) => Promise<BackgroundResult>
   stop?: (cwd: string, sessionId: string) => Promise<BackgroundResult>
+  start?: (cwd: string, prompt: string, modDir: string | null) => Promise<BackgroundResult>
+  pin: (sessionId: string, isPinned: boolean) => boolean
+  clientBacklogLimit?: number
   telegram?: TelegramApi
   secrets: Secrets
   openFile?: (terminal: string | null, path: string, line: number | null) => Promise<boolean>
@@ -103,6 +111,10 @@ export function createApp(options: AppOptions): App {
   const registry = options.registry ?? (() => readRegistry())
   const resume = options.resume ?? resumeBackgroundSession
   const stopBackground = options.stop ?? stopBackgroundSession
+  const startBackground = options.start ?? startBackgroundSession
+  const { pin } = options
+  const clientBacklogLimit = options.clientBacklogLimit ?? CLIENT_BACKLOG_LIMIT
+  const resuming = new Set<string>()
   const telegram = options.telegram ?? createTelegramApi()
   const { secrets } = options
   const openFile = options.openFile ?? openInIde
@@ -117,6 +129,10 @@ export function createApp(options: AppOptions): App {
   let unbridged: RegistryEntry[] = []
   let broadcastTimer: NodeJS.Timeout | null = null
   let ticks = 0
+
+  for (const ask of store.pendingAsks().filter(pending => pending.kind === 'permission')) {
+    store.closeAsk(ask.id, 'expired', null, now())
+  }
 
   const sessionView = (session: SessionState, asks: readonly Ask[], at: number) => {
     const status = computeStatus(session, asks, at, settings)
@@ -161,7 +177,13 @@ export function createApp(options: AppOptions): App {
     const text = JSON.stringify(message)
 
     for (const client of clients) {
-      if (client.readyState === WebSocket.OPEN) {
+      if (client.readyState !== WebSocket.OPEN) {
+        continue
+      }
+
+      if (client.bufferedAmount > clientBacklogLimit) {
+        client.terminate()
+      } else {
         client.send(text)
       }
     }
@@ -219,6 +241,39 @@ export function createApp(options: AppOptions): App {
     scheduleBroadcast()
   }
 
+  const closeAsk = (id: string, status: 'terminal' | 'expired') => {
+    const closed = store.closeAsk(id, status, null, now())
+
+    if (closed !== null) {
+      settleWaiters(closed)
+      scheduleBroadcast()
+    }
+  }
+
+  const syncWaiting = (session: SessionState, entry: RegistryEntry) => {
+    const what = entry.isAlive && entry.status === 'waiting' ? (entry.waitingFor ?? null) : null
+    const isWaiting = what !== null && TERMINAL_WAITS.has(what)
+
+    if (isWaiting && session.waitingFor?.what !== what) {
+      session.waitingFor = { what, since: now() }
+      scheduleBroadcast()
+    } else if (!isWaiting && session.waitingFor !== null) {
+      session.waitingFor = null
+      scheduleBroadcast()
+    }
+  }
+
+  const closeAnsweredPermissions = (asks: readonly Ask[], entries: readonly RegistryEntry[]) => {
+    for (const ask of asks) {
+      const entry = entries.find(candidate => candidate.sessionId === ask.sessionId && candidate.isAlive)
+      const isSettledInTerminal = entry !== undefined && entry.status !== null && entry.status !== 'waiting'
+
+      if (ask.kind === 'permission' && isSettledInTerminal && now() - ask.createdAt > PERMISSION_GRACE_MS) {
+        closeAsk(ask.id, 'terminal')
+      }
+    }
+  }
+
   const syncRegistry = () => {
     const entries = registry()
     const known = new Set<string>()
@@ -231,6 +286,7 @@ export function createApp(options: AppOptions): App {
       }
 
       known.add(entry.sessionId)
+      syncWaiting(session, entry)
 
       if (session.pid !== entry.pid || session.isBackground !== (entry.kind === 'bg')) {
         session.pid = entry.pid
@@ -253,6 +309,7 @@ export function createApp(options: AppOptions): App {
       }
     }
 
+    closeAnsweredPermissions(store.pendingAsks(), entries)
     unbridged = entries.filter(entry => entry.isAlive && !known.has(entry.sessionId))
 
     const alivePids = new Set(entries.filter(entry => entry.isAlive).map(entry => entry.pid))
@@ -264,6 +321,7 @@ export function createApp(options: AppOptions): App {
         session.endReason = 'process_gone'
         session.turnId = null
         session.runningTool = null
+        session.waitingFor = null
         store.touch(session)
         scheduleBroadcast()
       }
@@ -344,6 +402,27 @@ export function createApp(options: AppOptions): App {
     return hasChanged
   }
 
+  const resumePinned = async (session: SessionState): Promise<BackgroundResult> => {
+    const result = await resume(session.cwd, session.id)
+
+    if (result.error === null) {
+      pin(result.id ?? session.id, true)
+    }
+
+    return result
+  }
+
+  const wakeStopped = (session: SessionState) => {
+    const isRunning = registry().some(entry => entry.sessionId === session.id && entry.isAlive)
+
+    if (!session.isBackground || session.endedAt === null || session.cwd === '' || isRunning || resuming.has(session.id)) {
+      return
+    }
+
+    resuming.add(session.id)
+    void resumePinned(session).finally(() => resuming.delete(session.id))
+  }
+
   const terminateIfFree = (sessionId: string): boolean => {
     const session = store.sessions.get(sessionId)
     const entry = registry().find(candidate => candidate.sessionId === sessionId && candidate.isAlive)
@@ -360,15 +439,13 @@ export function createApp(options: AppOptions): App {
 
   const tick = () => {
     const at = now()
-    const asks = store.pendingAsks()
     let hasChanged = false
 
     ticks += 1
     hasChanged = watchTests(at)
+    syncRegistry()
 
-    if (ticks % REGISTRY_EVERY_TICKS === 0) {
-      syncRegistry()
-    }
+    const asks = store.pendingAsks()
 
     for (const session of store.sessions.values()) {
       if (store.logStatus(session.id, computeStatus(session, asks, at, settings), at)) {
@@ -485,6 +562,30 @@ export function createApp(options: AppOptions): App {
       return json(response, 200, { ask })
     }
 
+    if (url.pathname === '/api/mod/permission' && request.method === 'POST') {
+      const ask = permissionAsk((await readJson(request, MOD_BODY_LIMIT)) as PermissionInput, randomUUID())
+
+      if (ask === null || !store.sessions.has(ask.sessionId)) {
+        return response.writeHead(204).end()
+      }
+
+      store.createAsk(ask, now())
+      scheduleBroadcast()
+
+      if (!ask.answerable) {
+        return response.writeHead(204).end()
+      }
+
+      const answered = await waitForAsk(waiters, ask.id, null, response)
+      const decision = permissionDecision(answered)
+
+      if (answered === null) {
+        closeAsk(ask.id, 'terminal')
+      }
+
+      return decision === null ? response.writeHead(204).end() : json(response, 200, decision)
+    }
+
     if (parts[2] === 'asks' && parts[3] !== undefined && parts[4] === 'wait' && request.method === 'GET') {
       const id = parts[3]
       const ask = store.ask(id)
@@ -498,7 +599,7 @@ export function createApp(options: AppOptions): App {
       }
 
       const limit = Math.min(Number(url.searchParams.get('ms') ?? LONG_POLL_LIMIT_MS), LONG_POLL_LIMIT_MS)
-      const answered = await waitForAsk(waiters, id, limit, request)
+      const answered = await waitForAsk(waiters, id, limit, response)
 
       return json(response, 200, { ask: answered ?? store.ask(id) })
     }
@@ -548,7 +649,9 @@ export function createApp(options: AppOptions): App {
 
         const isOn = typeof body.enabled === 'boolean' ? body.enabled : notifier.settings().enabled
 
-        notifier.update({ events, enabled: isOn && notifier.isReady() })
+        const doneMinutes = minutesOf(body.doneMinutes) ?? notifier.settings().doneMinutes
+
+        notifier.update({ events, doneMinutes, enabled: isOn && notifier.isReady() })
 
         return answer()
       }
@@ -626,7 +729,11 @@ export function createApp(options: AppOptions): App {
       return json(response, 405, { error: 'method_not_allowed' })
     }
 
-    const body = (await readJson(request, PANEL_BODY_LIMIT)) as { enabled?: unknown; events?: Record<string, unknown> }
+    const body = (await readJson(request, PANEL_BODY_LIMIT)) as {
+      enabled?: unknown
+      events?: Record<string, unknown>
+      doneMinutes?: unknown
+    }
     const events: Partial<Record<MacEvent, boolean>> = {}
 
     for (const event of MAC_EVENTS) {
@@ -637,7 +744,11 @@ export function createApp(options: AppOptions): App {
       }
     }
 
-    macAlerts.update({ enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined, events })
+    macAlerts.update({
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+      events,
+      doneMinutes: minutesOf(body.doneMinutes),
+    })
     scheduleBroadcast()
 
     return json(response, 200, macAlertsView())
@@ -771,6 +882,7 @@ export function createApp(options: AppOptions): App {
         const item = isShell ? store.enqueue(session.id, 'bash', command, now()) : store.enqueue(session.id, 'message', trimmed, now())
 
         publishOutbox(item)
+        wakeStopped(session)
 
         return json(response, 200, { item })
       }
@@ -840,6 +952,8 @@ export function createApp(options: AppOptions): App {
         const entry = registry().find(candidate => candidate.sessionId === session.id && candidate.isAlive)
 
         if (entry?.kind === 'bg') {
+          pin(session.id, false)
+
           const stopped = await stopBackground(session.cwd, session.id)
 
           return json(response, stopped.error === null ? 200 : 502, { ok: stopped.error === null })
@@ -859,7 +973,7 @@ export function createApp(options: AppOptions): App {
           return json(response, 409, { error: 'session_is_open' })
         }
 
-        return json(response, 200, await resume(session.cwd, session.id))
+        return json(response, 200, await resumePinned(session))
       }
 
       if (parts[4] === 'abort' && request.method === 'POST') {
@@ -914,7 +1028,13 @@ export function createApp(options: AppOptions): App {
         return json(response, 422, { error: 'invalid_session_request' })
       }
 
-      return json(response, 200, await startBackgroundSession(cwd, trimmed, settings.modDir))
+      const started = await startBackground(cwd, trimmed, settings.modDir)
+
+      if (started.id !== null) {
+        pin(started.id, true)
+      }
+
+      return json(response, 200, started)
     }
 
     if (parts[2] === 'asks' && parts[3] !== undefined && parts[4] === 'answer' && request.method === 'POST') {
@@ -1117,8 +1237,8 @@ class HttpError extends Error {
 function waitForAsk(
   waiters: Map<string, Set<Waiter>>,
   id: string,
-  limit: number,
-  request: IncomingMessage,
+  limit: number | null,
+  response: ServerResponse,
 ): Promise<Ask | null> {
   return new Promise(done => {
     const set = waiters.get(id) ?? new Set<Waiter>()
@@ -1137,14 +1257,18 @@ function waitForAsk(
 
     set.add(wake)
     waiters.set(id, set)
-    timer = setTimeout(() => finish(null), limit)
-    request.once('close', () => finish(null))
+    timer = limit === null ? null : setTimeout(() => finish(null), limit)
+    response.once('close', () => finish(null))
   })
 }
 
 function json(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
   response.end(JSON.stringify(body))
+}
+
+function minutesOf(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= DONE_MINUTES_LIMIT ? value : undefined
 }
 
 function supportsShell(modVersion: string | null): boolean {

@@ -92,7 +92,7 @@ export function CloseDialog({ session, onClose }: { session: SessionView; onClos
   )
 }
 
-function CopyLine({ text }: { text: string }) {
+export function CopyLine({ text }: { text: string }) {
   const [isCopied, setIsCopied] = useState(false)
 
   const copy = () => {

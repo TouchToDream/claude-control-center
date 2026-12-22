@@ -22,6 +22,8 @@ beforeEach(() => {
   alerts = new MacAlerts(store)
 })
 
+const wantDone = () => alerts.update({ events: { done: true }, doneMinutes: 0 })
+
 function session(status: Status, changes: Partial<SessionState> = {}): SessionWithStatus {
   return { ...blankSession('s1', NOW), repoRoot: '/work/my-api', repoName: 'my-api', name: 'Панель', status, ...changes }
 }
@@ -43,10 +45,20 @@ function finishTurn(viewing: Viewing = NOBODY, changes: Partial<SessionState> = 
   return alerts.tick(NOW + 1000, [finished(changes)], [], [], viewing)
 }
 
-test('defaults: on, every event but limits', () => {
+test('defaults: only what needs the person', () => {
   assert.deepEqual(alerts.settings(), {
     enabled: true,
-    events: { question: true, permission: true, done: true, turnError: true, testsFailed: true, gone: true, limit: false },
+    events: {
+      question: true,
+      permission: true,
+      turnError: true,
+      gone: true,
+      done: false,
+      testsFailed: false,
+      testsPassed: false,
+      limit: false,
+    },
+    doneMinutes: 2,
   })
 })
 
@@ -61,6 +73,8 @@ test('a question and a permission are separate events', () => {
 })
 
 test('a finished turn alerts at once, whatever its length', () => {
+  wantDone()
+
   const { created, changed } = finishTurn()
 
   assert.deepEqual(created.map(alert => [alert.event, alert.body, alert.createdAt]), [['done', 'завершила роботу', NOW + 1000]])
@@ -84,7 +98,7 @@ test('a session in view gets no alert', () => {
 test('viewing a session reads its alerts, a visible panel reads limit alerts', () => {
   const limits: RateLimit[] = [{ kind: 'five_hour', percentUsed: 85, resetsAt: 'x' }]
 
-  alerts.update({ events: { limit: true } })
+  alerts.update({ events: { limit: true, done: true }, doneMinutes: 0 })
   finishTurn()
   alerts.tick(NOW + 2000, [finished()], [], limits, NOBODY)
   assert.deepEqual(alerts.unread().map(alert => [alert.event, alert.title, alert.body]), [
@@ -101,6 +115,7 @@ test('viewing a session reads its alerts, a visible panel reads limit alerts', (
 })
 
 test('a new turn reads the alerts of its session', () => {
+  wantDone()
   finishTurn()
 
   const { changed } = alerts.tick(NOW + 5000, [session('work', { lastTurnStartAt: NOW + 4000 })], [], [], NOBODY)
@@ -134,6 +149,7 @@ test('a session that dies while busy is gone', () => {
 })
 
 test('title and body name the changed files', () => {
+  wantDone()
   const { created } = finishTurn(NOBODY, { files: [file('a.php'), file('b.php')] })
 
   assert.equal(created[0]?.body, 'завершила роботу, змінено файлів: 2')
@@ -144,4 +160,36 @@ test('alerts older than 14 days are pruned', () => {
   store.prune(NOW + 15 * DAY)
 
   assert.deepEqual(alerts.unread(), [])
+})
+
+test('a short turn stays quiet under the minutes threshold', () => {
+  alerts.update({ events: { done: true }, doneMinutes: 1 })
+  assert.deepEqual(finishTurn().created, [])
+  assert.equal(finishTurn(NOBODY, { lastTurnStartAt: NOW - 61_000 }).created.length, 1)
+})
+
+test('a wait only the terminal can answer alerts once after a pause and is read when it ends', () => {
+  const waiting = () => session('ask', { waitingFor: { what: 'permission prompt', since: NOW } })
+
+  alerts.tick(NOW, [session('work')], [], [], NOBODY)
+  assert.deepEqual(alerts.tick(NOW + 1000, [waiting()], [], [], NOBODY).created, [])
+
+  const { created } = alerts.tick(NOW + 4500, [waiting()], [], [], NOBODY)
+
+  assert.deepEqual(created.map(alert => [alert.event, alert.body]), [['permission', 'чекає на тебе в терміналі (дозвіл)']])
+  assert.deepEqual(alerts.tick(NOW + 6000, [waiting()], [], [], NOBODY).created, [])
+  assert.equal(alerts.unread().length, 1)
+
+  alerts.tick(NOW + 7000, [session('work')], [], [], NOBODY)
+  assert.deepEqual(alerts.unread(), [])
+})
+
+test('a wait the panel already shows makes no second alert', () => {
+  const waiting = session('ask', { waitingFor: { what: 'permission prompt', since: NOW } })
+
+  alerts.tick(NOW, [session('work')], [], [], NOBODY)
+
+  const all = [1000, 4000, 8000].flatMap(ms => alerts.tick(NOW + ms, [waiting], [ask('p1')], [], NOBODY).created)
+
+  assert.deepEqual(all.map(alert => alert.askId), ['p1'])
 })

@@ -19,7 +19,7 @@ export function computeStatus(
     return 'offline'
   }
 
-  if (pendingAsks.some(ask => ask.sessionId === session.id)) {
+  if (session.waitingFor !== null || pendingAsks.some(ask => ask.sessionId === session.id)) {
     return 'ask'
   }
 

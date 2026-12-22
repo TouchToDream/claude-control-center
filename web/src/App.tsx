@@ -12,7 +12,7 @@ import { SessionScreen } from './SessionScreen.tsx'
 import { latestOf } from './succession.ts'
 import { Sidebar } from './Sidebar.tsx'
 import { browserStore } from './storage.ts'
-import { TelegramDialog } from './TelegramDialog.tsx'
+import { NotificationsDialog } from './NotificationsDialog.tsx'
 
 const TIMELINE_REFRESH_MS = 20_000
 
@@ -58,7 +58,7 @@ export function App() {
   const [outbox, setOutbox] = useState<OutboxItem[]>([])
   const [timeline, setTimeline] = useState<TimelineEntry[]>([])
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null)
-  const [isTelegramOpen, setIsTelegramOpen] = useState(false)
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false)
   const [isSessionsOpen, setIsSessionsOpen] = useState(false)
   const [clock, setClock] = useState(Date.now())
   const [isAppShown, setIsAppShown] = useState(false)
@@ -172,6 +172,17 @@ export function App() {
     }
   }, [selected])
 
+  useEffect(() => {
+    if (isConnected && selected !== null) {
+      void loadRows(selected).then(loaded => {
+        if (selected === selectedFromHash()) {
+          setRows(current => mergeRows(current, loaded.rows))
+          setOutbox(loaded.outbox)
+        }
+      })
+    }
+  }, [isConnected])
+
   const open = useCallback((id: string | null) => {
     setIsSessionsOpen(false)
     location.hash = id ?? ''
@@ -206,7 +217,7 @@ export function App() {
         snapshot={snapshot}
         isConnected={isConnected}
         onHome={() => open(null)}
-        onTelegram={() => setIsTelegramOpen(true)}
+        onNotifications={() => setIsNotificationsOpen(true)}
         isSessionsOpen={isSessionsOpen}
         onSessions={() => setIsSessionsOpen(value => !value)}
         clock={clock}
@@ -236,7 +247,7 @@ export function App() {
           )}
         </main>
       </div>
-      {isTelegramOpen && <TelegramDialog macAlerts={snapshot.macAlerts} onClose={() => setIsTelegramOpen(false)} />}
+      {isNotificationsOpen && <NotificationsDialog macAlerts={snapshot.macAlerts} onClose={() => setIsNotificationsOpen(false)} />}
       {newSessionCwd !== null && (
         <NewSessionDialog cwd={newSessionCwd} onClose={() => setNewSessionCwd(null)} />
       )}

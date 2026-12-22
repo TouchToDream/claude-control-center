@@ -85,6 +85,7 @@ export type SessionState = {
   check: TestRun | null
   continuedFrom: string | null
   turnError: boolean
+  waitingFor: WaitingFor | null
   recentWork: boolean[]
   turnHadWork: boolean
   work: WorkStats
@@ -143,6 +144,7 @@ export type Row = {
   text: string
   tool: string | null
   toolUseId: string | null
+  detail: string | null
   isError: boolean
   viaPanel: boolean
 }
@@ -192,6 +194,11 @@ export type ModEvent = {
   [key: string]: unknown
 }
 
+export type WaitingFor = {
+  what: string
+  since: number
+}
+
 export type Settings = {
   port: number
   key: string
@@ -203,7 +210,7 @@ export type Settings = {
   modDir: string | null
 }
 
-export const MAC_EVENTS = ['question', 'permission', 'done', 'turnError', 'testsFailed', 'gone', 'limit'] as const
+export const MAC_EVENTS = ['question', 'permission', 'turnError', 'gone', 'done', 'testsFailed', 'testsPassed', 'limit'] as const
 
 export type MacEvent = (typeof MAC_EVENTS)[number]
 

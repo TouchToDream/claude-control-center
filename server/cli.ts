@@ -4,6 +4,8 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { appPath, buildMacApp, hasSwift, isAppInstalled, openArguments } from './macApp.ts'
+import { claudeSettingsPath, installHook, removeHook } from './permissionHook.ts'
+import type { HookResult } from './permissionHook.ts'
 import { homeDirectory, loadSettings } from './settings.ts'
 
 const LABEL = 'com.claude-control-center'
@@ -199,6 +201,20 @@ function run(command: string, args: string[]): boolean {
   return result.status === 0
 }
 
+const HOOK_NOTES: Record<HookResult, string> = {
+  added: 'Хук дозволів додано',
+  updated: 'Хук дозволів оновлено',
+  present: 'Хук дозволів уже на місці',
+  removed: 'Хук дозволів прибрано',
+  absent: 'Хука дозволів і так немає',
+  unreadable: 'Не вдалося прочитати файл, нічого не змінено',
+}
+
+function reportHook(result: HookResult): void {
+  console.log(`${HOOK_NOTES[result]}: ${claudeSettingsPath()}`)
+  process.exitCode = result === 'unreadable' ? 1 : process.exitCode
+}
+
 function setup(): void {
   const hasAutostart = !process.argv.includes('--no-autostart')
   const nodeMajor = Number(process.versions.node.split('.')[0])
@@ -235,6 +251,7 @@ function setup(): void {
     return
   }
 
+  reportHook(installHook())
   console.log('Запускаю сервіс…')
 
   if (hasAutostart) {
@@ -301,6 +318,8 @@ const commands: Record<string, () => void> = {
   'autostart-on': autostartOn,
   'autostart-off': autostartOff,
   'autostart-preview': () => console.log(plist()),
+  'hook-on': () => reportHook(installHook()),
+  'hook-off': () => reportHook(removeHook()),
   setup,
 }
 

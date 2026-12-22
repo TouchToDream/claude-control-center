@@ -1,6 +1,9 @@
 import { useState } from 'react'
 import { answerAsk } from './api.ts'
 import type { Ask, SessionView } from './model.ts'
+import { CopyLine } from './SessionActions.tsx'
+import { DiffPreview } from './ToolBlock.tsx'
+import { shortPath } from './transcript.ts'
 
 type Question = {
   question: string
@@ -19,6 +22,67 @@ function agentLabel(ask: Ask, session: SessionView): string | null {
   return `Субагент: ${agent?.description ?? ask.agentId}`
 }
 
+type AskedInput = {
+  command?: string
+  description?: string
+  file_path?: string
+  old_string?: string
+  new_string?: string
+  content?: string
+  plan?: string
+}
+
+function askedInput(ask: Ask): AskedInput {
+  try {
+    return JSON.parse(ask.detail) as AskedInput
+  } catch {
+    return {}
+  }
+}
+
+function AskDetail({ ask, cwd }: { ask: Ask; cwd: string }) {
+  const input = askedInput(ask)
+  const after = input.new_string ?? input.content
+
+  if (after !== undefined) {
+    return (
+      <>
+        <div className="mono small">{shortPath(input.file_path ?? '', cwd)}</div>
+        <DiffPreview before={input.old_string ?? ''} after={after} />
+      </>
+    )
+  }
+
+  return (
+    <>
+      {input.description !== undefined && <div className="small ask-note">{input.description}</div>}
+      <pre className="ask-detail">{input.command ?? input.plan ?? ask.detail}</pre>
+    </>
+  )
+}
+
+const WAITS: Record<string, string> = {
+  'permission prompt': 'просить дозвіл',
+  'input needed': 'чекає на твою відповідь',
+  'sandbox request': 'просить дозвіл пісочниці',
+  'worker request': 'чекає на рішення для субагента',
+  'goal proposal': 'чекає, чи підтвердиш мету',
+}
+
+export function TerminalWaitCard({ session }: { session: SessionView }) {
+  return (
+    <div className="ask">
+      <div className="ask-title">Сесія {WAITS[session.waitingFor?.what ?? ''] ?? 'чекає на тебе'} в терміналі</div>
+      <p className="small ask-note">
+        {session.isBackground
+          ? 'З панелі на це не відповісти. Відкрий сесію в терміналі:'
+          : `З панелі на це не відповісти. Відкрий термінал цієї сесії${session.terminal === null ? '' : ` (${session.terminal})`}.`}
+      </p>
+      {session.isBackground && <CopyLine text={`claude attach ${session.id.slice(0, 8)}`} />}
+    </div>
+  )
+}
+
 function Permission({ ask, session }: { ask: Ask; session: SessionView }) {
   const [error, setError] = useState<string | null>(null)
   const [isDenying, setIsDenying] = useState(false)
@@ -35,7 +99,7 @@ function Permission({ ask, session }: { ask: Ask; session: SessionView }) {
     <div className="ask">
       <div className="ask-title">Дозвіл на {ask.tool}</div>
       {agent !== null && <div className="small ask-note">{agent}</div>}
-      <pre className="ask-detail">{ask.tool === 'Bash' ? ask.summary : ask.detail}</pre>
+      <AskDetail ask={ask} cwd={session.cwd} />
       {!ask.answerable && (
         <p className="small ask-note">
           Чекає на відповідь у терміналі ({ask.blockedBy}). З панелі це не підтверджується.

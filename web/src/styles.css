@@ -13,6 +13,7 @@
   --ask: #f5b14c;
   --chat: #b9a3ff;
   --fail: #ff7a6b;
+  --added: #7fd18b;
   --idle: #7e8896;
   --quiet: #2b323c;
   --ask-bg: #2a2113;
@@ -347,8 +348,50 @@ p {
   align-items: center;
   gap: 6px;
   min-height: 26px;
-  padding: 0 2px 0 8px;
+  padding: 0 2px 0 4px;
   margin-bottom: 2px;
+}
+
+.repo.collapsed {
+  margin-bottom: 4px;
+}
+
+.repo-head.selected {
+  background: var(--hover);
+  border-radius: 6px;
+}
+
+.repo-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 26px;
+  padding: 0;
+  text-align: left;
+}
+
+.repo-toggle:hover .repo-name {
+  color: var(--text);
+}
+
+.repo-toggle .icon {
+  flex: 0 0 12px;
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+  transform: rotate(90deg);
+}
+
+.repo.collapsed .repo-toggle .icon {
+  transform: none;
+}
+
+.repo-state {
+  margin-left: auto;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .repo-name {
@@ -1185,7 +1228,8 @@ p {
 }
 
 .row-assistant {
-  max-width: 86%;
+  max-width: min(86ch, 100%);
+  line-height: 1.55;
   overflow-wrap: anywhere;
 }
 
@@ -1213,10 +1257,29 @@ p {
 
 .row-assistant h1,
 .row-assistant h2,
-.row-assistant h3 {
-  margin: 14px 0 6px;
-  font-size: 15px;
+.row-assistant h3,
+.row-assistant h4 {
+  margin: 18px 0 6px;
+  font-size: 14px;
   font-weight: 600;
+}
+
+.row-assistant h1 {
+  font-size: 18px;
+}
+
+.row-assistant h2 {
+  font-size: 16px;
+}
+
+.row-assistant li {
+  margin: 3px 0;
+}
+
+.row-assistant hr {
+  margin: 14px 0;
+  border: 0;
+  border-top: 1px solid var(--line-strong);
 }
 
 .row-assistant code {
@@ -1249,9 +1312,15 @@ p {
 
 .row-assistant th,
 .row-assistant td {
-  padding: 4px 10px;
+  padding: 6px 12px;
   border: 1px solid var(--line);
   text-align: left;
+  vertical-align: top;
+}
+
+.row-assistant th {
+  background: var(--panel-raised);
+  font-weight: 600;
 }
 
 .row-assistant blockquote {
@@ -1264,24 +1333,7 @@ p {
   color: var(--work);
 }
 
-.row-tool {
-  display: flex;
-  gap: 10px;
-  padding: 6px 10px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  color: var(--text-soft);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.row-tool span:first-child {
-  flex: 0 0 auto;
-}
-
 .row-result {
-  margin-top: -10px;
   padding: 0 10px;
 }
 
@@ -1304,6 +1356,259 @@ p {
 
 .row-result.failed summary {
   color: var(--fail);
+}
+
+.tool {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tool-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.tool-dot {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  background: var(--added);
+  border-radius: 50%;
+}
+
+.tool.failed .tool-dot {
+  background: var(--fail);
+}
+
+.tool.running .tool-dot {
+  background: var(--idle);
+}
+
+.tool-name {
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+
+.tool-note,
+.tool-target {
+  min-width: 0;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.tool-target {
+  font-size: 12px;
+}
+
+.tool-counts {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.text-added {
+  color: var(--added);
+}
+
+.tool-command,
+.tool-output,
+.tool-diff {
+  min-width: 0;
+  margin-left: 16px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.tool-command {
+  color: var(--text);
+}
+
+.tool-command pre,
+.tool-output pre {
+  max-height: 460px;
+  margin: 0;
+  overflow: auto;
+  font-family: inherit;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.tool-command pre::before {
+  content: '$ ';
+  color: var(--muted);
+}
+
+.tool-output {
+  padding-left: 10px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--muted);
+}
+
+.tool-output.failed {
+  border-left-color: var(--fail);
+  color: var(--fail);
+}
+
+.tool-more {
+  min-height: 24px;
+  padding: 0;
+  color: var(--work);
+  font-family: var(--sans);
+  font-size: 12px;
+}
+
+.tool-diff {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-deep);
+  overflow: hidden;
+}
+
+.tool-diff-lines {
+  max-height: 460px;
+  overflow: auto;
+}
+
+.tool-diff-line {
+  display: grid;
+  grid-template-columns: 22px 1fr;
+  min-width: max-content;
+  padding-right: 10px;
+  white-space: pre;
+}
+
+.tool-diff-line.added {
+  background: color-mix(in srgb, var(--added) 15%, transparent);
+}
+
+.tool-diff-line.removed {
+  background: color-mix(in srgb, var(--fail) 15%, transparent);
+}
+
+.tool-diff-sign {
+  color: var(--muted);
+  text-align: center;
+  user-select: none;
+}
+
+.tool-diff .tool-more {
+  width: 100%;
+  padding: 0 10px;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  text-align: left;
+}
+
+.tool-group summary {
+  min-height: 24px;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.tool-group summary:hover {
+  color: var(--text);
+}
+
+.tool-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 8px 0 4px 5px;
+  padding-left: 14px;
+  border-left: 1px solid var(--line);
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: var(--muted);
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in,
+.hljs-type {
+  color: var(--chat);
+}
+
+.hljs-string,
+.hljs-addition,
+.hljs-regexp {
+  color: var(--added);
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable {
+  color: var(--ask);
+}
+
+.hljs-title,
+.hljs-attr,
+.hljs-attribute,
+.hljs-name,
+.hljs-section {
+  color: var(--work);
+}
+
+.hljs-deletion {
+  color: var(--fail);
+}
+
+.notify-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.notify-table th {
+  font-weight: 400;
+  text-align: left;
+}
+
+.notify-table th,
+.notify-table td {
+  padding: 6px 8px 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.notify-table thead th {
+  font-weight: 600;
+}
+
+.notify-table thead label,
+.notify-table td {
+  white-space: nowrap;
+}
+
+.notify-table input {
+  margin: 0 6px 0 0;
+  vertical-align: middle;
+}
+
+.notify-table thead input {
+  margin-left: 6px;
+}
+
+.notify-table .notify-group {
+  padding-top: 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.notify-minutes {
+  padding: 2px 4px;
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 12px;
 }
 
 .row-peer {
@@ -1354,6 +1659,18 @@ p {
   font-family: var(--mono);
   font-size: 12px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ask .tool-diff {
+  margin: 8px 0;
+}
+
+.ask .tool-diff-lines {
+  max-height: 220px;
+}
+
+.agent-activity {
   overflow-wrap: anywhere;
 }
 

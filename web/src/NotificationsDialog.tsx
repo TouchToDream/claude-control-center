@@ -1,19 +1,9 @@
 import { useEffect, useState } from 'react'
 import { loadTelegram, telegramAction } from './api.ts'
-import { MacAlertsSection } from './MacAlertsSection.tsx'
-import type { MacAlertsView, NotifyEvent, TelegramChat, TelegramView } from './model.ts'
+import { NotificationsTable } from './NotificationsTable.tsx'
+import type { MacAlertsView, TelegramChat, TelegramView } from './model.ts'
 
-const EVENTS: { key: NotifyEvent; label: string; note: string }[] = [
-  { key: 'ask', label: 'Чекає на відповідь', note: 'зі звуком' },
-  { key: 'testsFailed', label: 'Тести впали', note: 'зі звуком' },
-  { key: 'turnError', label: 'Хід завершився помилкою', note: 'зі звуком' },
-  { key: 'crashed', label: 'Сесія несподівано закрилася', note: 'зі звуком' },
-  { key: 'done', label: 'Завершила роботу, якщо хід довший за 2 хв', note: 'без звуку' },
-  { key: 'testsPassed', label: 'Тести пройшли', note: 'без звуку' },
-  { key: 'limit', label: 'Ліміт дійшов до 80% і 95%', note: 'без звуку' },
-]
-
-export function TelegramDialog({ macAlerts, onClose }: { macAlerts: MacAlertsView | undefined; onClose: () => void }) {
+export function NotificationsDialog({ macAlerts, onClose }: { macAlerts: MacAlertsView | undefined; onClose: () => void }) {
   const [state, setState] = useState<TelegramView | null>(null)
   const [token, setToken] = useState('')
   const [chats, setChats] = useState<TelegramChat[] | null>(null)
@@ -51,9 +41,11 @@ export function TelegramDialog({ macAlerts, onClose }: { macAlerts: MacAlertsVie
       <div className="dialog wide" role="dialog" aria-modal="true" aria-label="Налаштування сповіщень">
         <h2>Сповіщення</h2>
 
-        {macAlerts !== undefined && <MacAlertsSection view={macAlerts} />}
+        {macAlerts !== undefined && state !== null && (
+          <NotificationsTable mac={macAlerts} telegram={state} onTelegram={setState} />
+        )}
 
-        <h3 className="dialog-group">Telegram</h3>
+        <h3 className="dialog-group">Куди слати в Telegram</h3>
 
         {state === null ? (
           <p className="small muted">Завантаження…</p>
@@ -143,28 +135,6 @@ export function TelegramDialog({ macAlerts, onClose }: { macAlerts: MacAlertsVie
                   </button>
                 </div>
               </details>
-            </section>
-
-            <section className="dialog-option">
-              <h3>3. Про що сповіщати</h3>
-              <div className="tg-events">
-                {EVENTS.map(event => (
-                  <label key={event.key} className="tg-event small">
-                    <input
-                      type="checkbox"
-                      checked={state.events[event.key]}
-                      disabled={isBusy}
-                      onChange={change => run('settings', { events: { [event.key]: change.target.checked } })}
-                    />
-                    <span>{event.label}</span>
-                    <span className="muted">{event.note}</span>
-                  </label>
-                ))}
-              </div>
-              <p className="small muted">
-                Проєкти вмикаються дзвіночком біля назви в лівій колонці. Без дзвіночка з проєкту нічого не надсилається.
-                Про запит і завершення сповіщення приходить через 45 секунд: якщо ти вже відповів, воно не піде.
-              </p>
             </section>
 
             <p className="small muted">

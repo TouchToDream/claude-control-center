@@ -32,13 +32,13 @@ type Props = {
   snapshot: Snapshot
   isConnected: boolean
   onHome: () => void
-  onTelegram: () => void
+  onNotifications: () => void
   isSessionsOpen: boolean
   onSessions: () => void
   clock: number
 }
 
-export function Header({ snapshot, isConnected, onHome, onTelegram, isSessionsOpen, onSessions, clock }: Props) {
+export function Header({ snapshot, isConnected, onHome, onNotifications, isSessionsOpen, onSessions, clock }: Props) {
   const live = snapshot.sessions.filter(isLive)
   const count = (statuses: string[]) => live.filter(session => statuses.includes(session.status)).length
   const { enabled, isReady } = snapshot.telegram
@@ -47,7 +47,7 @@ export function Header({ snapshot, isConnected, onHome, onTelegram, isSessionsOp
     if (isReady) {
       void telegramAction('settings', { enabled: !enabled })
     } else {
-      onTelegram()
+      onNotifications()
     }
   }
 
@@ -89,8 +89,9 @@ export function Header({ snapshot, isConnected, onHome, onTelegram, isSessionsOp
           Telegram
           <span className={`switch ${enabled ? 'on' : ''}`} aria-hidden="true" />
         </button>
-        <button type="button" className="tg-settings" aria-label="Налаштування сповіщень" title="Налаштування сповіщень" onClick={onTelegram}>
-          <Icon name="sliders" />
+        <button type="button" className="tg-toggle" title="Про що сповіщати на Mac і в Telegram" onClick={onNotifications}>
+          <Icon name="bell" />
+          Сповіщення
         </button>
       </div>
       <div className="limits">

@@ -13,7 +13,7 @@ import type {
 
 export type { Ask, OutboxItem, QuickButton, RateLimit, Row, Stage, Status, TestRun }
 
-export type NotifyEvent = 'ask' | 'testsFailed' | 'turnError' | 'crashed' | 'done' | 'testsPassed' | 'limit'
+export type NotifyEvent = 'question' | 'permission' | 'testsFailed' | 'turnError' | 'crashed' | 'done' | 'testsPassed' | 'limit'
 
 export type SessionCommand = { name: string; description: string; source: string }
 
@@ -26,6 +26,7 @@ export type TelegramView = {
   chatId: string | null
   chatTitle: string | null
   events: Record<NotifyEvent, boolean>
+  doneMinutes: number
   projects: string[]
   lastError: string | null
   chats?: TelegramChat[]
@@ -61,7 +62,7 @@ export type UploadView = {
   url: string
 }
 
-export type MacEvent = 'question' | 'permission' | 'done' | 'turnError' | 'testsFailed' | 'gone' | 'limit'
+export type MacEvent = 'question' | 'permission' | 'done' | 'turnError' | 'testsFailed' | 'testsPassed' | 'gone' | 'limit'
 
 export type AlertView = {
   id: string
@@ -75,6 +76,7 @@ export type AlertView = {
 export type MacAlertsView = {
   enabled: boolean
   events: Record<MacEvent, boolean>
+  doneMinutes: number
   isAppRunning: boolean
 }
 

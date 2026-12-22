@@ -141,6 +141,7 @@ export async function uploadFile(sessionId: string, file: File): Promise<UploadV
 export async function saveMacAlerts(changes: {
   enabled?: boolean
   events?: Partial<Record<MacEvent, boolean>>
+  doneMinutes?: number
 }): Promise<MacAlertsView> {
   return (await (await post('/api/panel/mac-alerts', changes)).json()) as MacAlertsView
 }

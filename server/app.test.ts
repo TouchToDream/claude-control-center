@@ -31,6 +31,7 @@ let port: number
 let registryEntries: RegistryEntry[] = []
 const resumed: string[][] = []
 const stopped: string[][] = []
+const pinned: [string, boolean][] = []
 const telegramSent: string[] = []
 const opened: unknown[][] = []
 let savedToken: string | null = null
@@ -38,7 +39,13 @@ const uploadsRoot = mkdtempSync(join(tmpdir(), 'ccc-uploads-'))
 
 before(async () => {
   store = new Store(join(mkdtempSync(join(tmpdir(), 'ccc-')), 'test.sqlite'))
-  app = createApp({ store, settings, webRoot: '/nonexistent', registry: () => registryEntries, uploadsRoot, uploadLimit: 1024,
+  app = createApp({ store, settings, webRoot: '/nonexistent', registry: () => registryEntries, uploadsRoot, uploadLimit: 1024, clientBacklogLimit: 200_000,
+    pin: (sessionId, isPinned) => {
+      pinned.push([sessionId, isPinned])
+
+      return true
+    },
+    start: async () => ({ id: 'abcd1234', output: 'backgrounded', error: null }),
     resume: async (cwd, sessionId) => {
       resumed.push([cwd, sessionId])
 
@@ -1110,4 +1117,145 @@ test('the time of a check is estimated from the last run of the same tool', asyn
   await events('est', [{ t: 'tool_start', at: at + 70_000, id: 'e2', tool: 'Bash', summary: 'php vendor/bin/phpstan analyse --no-progress 2>&1 | tail -3' }])
 
   assert.equal(store.sessions.get('est')?.check?.expectedMs, 60_000)
+})
+
+const permission = (sessionId: string, tool: string, input: object, signal?: AbortSignal) =>
+  mod('/api/mod/permission', {
+    method: 'POST',
+    signal,
+    body: JSON.stringify({ session_id: sessionId, hook_event_name: 'PermissionRequest', tool_name: tool, tool_input: input }),
+  })
+
+async function pendingAskOf(sessionId: string) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const ask = store.pendingAsks().find(candidate => candidate.sessionId === sessionId)
+
+    if (ask !== undefined) {
+      return ask
+    }
+
+    await new Promise(done => setTimeout(done, 10))
+  }
+
+  throw new Error('no ask')
+}
+
+const waitUntil = async (isReady: () => boolean, ms = 5000) => {
+  const deadline = Date.now() + ms
+
+  while (!isReady() && Date.now() < deadline) {
+    await new Promise(done => setTimeout(done, 20))
+  }
+
+  assert.equal(isReady(), true)
+}
+
+test('a permission hook waits for the panel and gets its decision', async () => {
+  await hello('perm-allow')
+
+  const answer = permission('perm-allow', 'Bash', { command: 'touch a', description: 'x' })
+  const ask = await pendingAskOf('perm-allow')
+
+  assert.deepEqual([ask.tool, ask.summary, ask.answerable], ['Bash', 'touch a', true])
+  await panel(`/api/panel/asks/${ask.id}/answer`, { method: 'POST', body: JSON.stringify({ decision: 'allow' }) })
+  assert.deepEqual(await (await answer).json(), {
+    hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } },
+  })
+})
+
+test('a refusal carries the reason to Claude', async () => {
+  await hello('perm-deny')
+
+  const answer = permission('perm-deny', 'Write', { file_path: '/a', content: 'x' })
+  const ask = await pendingAskOf('perm-deny')
+
+  await panel(`/api/panel/asks/${ask.id}/answer`, { method: 'POST', body: JSON.stringify({ decision: 'deny', message: 'не туди' }) })
+  assert.deepEqual(await (await answer).json(), {
+    hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: 'не туди' } },
+  })
+})
+
+test('a hook that Claude Code drops closes its ask', async () => {
+  await hello('perm-gone')
+
+  const stop = new AbortController()
+  const answer = permission('perm-gone', 'Bash', { command: 'ls' }, stop.signal).catch(() => null)
+  const ask = await pendingAskOf('perm-gone')
+
+  stop.abort()
+  await answer
+  await waitUntil(() => store.ask(ask.id)?.status === 'terminal')
+})
+
+test('questions, unknown sessions and plans do not hold the hook', async () => {
+  await hello('perm-plan')
+
+  assert.equal((await permission('perm-plan', 'AskUserQuestion', {})).status, 204)
+  assert.equal((await permission('perm-nobody', 'Bash', { command: 'ls' })).status, 204)
+  assert.equal((await permission('perm-plan', 'ExitPlanMode', { plan: 'p' })).status, 204)
+
+  const ask = await pendingAskOf('perm-plan')
+
+  assert.deepEqual([ask.tool, ask.answerable], ['ExitPlanMode', false])
+})
+
+test('the registry shows a wait the panel cannot answer', async () => {
+  await hello('perm-terminal')
+  registryEntries = [{ ...registryEntry(process.pid, 'perm-terminal', 'waiting'), waitingFor: 'permission prompt' }]
+  await waitUntil(() => store.sessions.get('perm-terminal')?.waitingFor?.what === 'permission prompt')
+
+  registryEntries = [{ ...registryEntry(process.pid, 'perm-terminal', 'waiting'), waitingFor: 'dialog open' }]
+  await waitUntil(() => store.sessions.get('perm-terminal')?.waitingFor === null)
+  registryEntries = []
+})
+
+test('sessions started from the panel are pinned until they are closed there', async () => {
+  await hello('pin-me')
+  await panel('/api/panel/background-sessions', { method: 'POST', body: JSON.stringify({ cwd: '/work/repo', prompt: 'hi' }) })
+  assert.deepEqual(pinned.at(-1), ['abcd1234', true])
+
+  registryEntries = [{ ...registryEntry(process.pid, 'pin-me', 'idle'), kind: 'bg' }]
+  await panel('/api/panel/sessions/pin-me/close', { method: 'POST', body: '{}' })
+  assert.deepEqual(pinned.at(-1), ['pin-me', false])
+  registryEntries = []
+})
+
+test('a message wakes a stopped background session once, never a closed terminal', async () => {
+  await hello('wake-bg')
+  await hello('wake-term')
+
+  for (const id of ['wake-bg', 'wake-term']) {
+    const session = store.sessions.get(id)
+
+    assert.ok(session)
+    session.isBackground = id === 'wake-bg'
+    session.endedAt = Date.now()
+    await panel(`/api/panel/sessions/${id}/messages`, { method: 'POST', body: JSON.stringify({ text: 'продовжуй' }) })
+  }
+
+  assert.equal(resumed.filter(([, id]) => id === 'wake-bg').length, 1)
+  assert.equal(resumed.filter(([, id]) => id === 'wake-term').length, 0)
+  assert.equal(store.outboxFor('wake-bg', 1)[0]?.status, 'queued')
+})
+
+test('a panel that stopped reading is dropped instead of filling the memory', async () => {
+  await hello('backlog')
+
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie: `ccc_key=${KEY}`, origin: base } })
+  let isClosed = false
+
+  socket.on('close', () => {
+    isClosed = true
+  })
+  await new Promise(done => socket.once('open', done))
+  socket.pause()
+
+  for (let batch = 0; batch < 60; batch += 1) {
+    await events('backlog', [
+      { t: 'row', at: Date.now(), uuid: `backlog-${batch}`, door: 'response', role: 'assistant', blocks: [{ type: 'text', text: 'x'.repeat(100_000) }] },
+    ])
+  }
+
+  socket.resume()
+  await waitUntil(() => isClosed)
 })

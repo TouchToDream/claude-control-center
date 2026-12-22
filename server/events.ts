@@ -4,6 +4,7 @@ import type { Ask, RateLimit, SessionState, Status } from './types.ts'
 const LIMIT_LEVELS = [95, 80]
 const WAKE_GAP_MS = 5_000
 const WAKE_GRACE_MS = 30_000
+const TERMINAL_WAIT_MS = 3_000
 
 export const BUSY: readonly Status[] = ['work', 'tests', 'ask']
 export const FREE: readonly Status[] = ['waiting', 'chat']
@@ -13,6 +14,7 @@ export type SessionWithStatus = SessionState & { status: Status }
 
 export type DetectedEvent =
   | { kind: 'ask'; session: SessionWithStatus; ask: Ask }
+  | { kind: 'terminalWait'; session: SessionWithStatus; what: string }
   | { kind: 'testsFailed' | 'testsPassed'; session: SessionWithStatus; workedMs: number }
   | { kind: 'turnError'; session: SessionWithStatus }
   | { kind: 'crashed'; session: SessionWithStatus }
@@ -46,6 +48,20 @@ export function letter(session: SessionState, status: string, workedMs: number |
   ].join('\n')
 }
 
+const WAIT_LABELS: Record<string, string> = {
+  'permission prompt': 'дозвіл',
+  'input needed': 'відповідь',
+  'sandbox request': 'дозвіл пісочниці',
+  'worker request': 'запит субагента',
+  'goal proposal': 'підтвердження мети',
+}
+
+export const TERMINAL_WAITS: ReadonlySet<string> = new Set(Object.keys(WAIT_LABELS))
+
+export function terminalWaitLabel(what: string): string {
+  return `чекає на тебе в терміналі (${WAIT_LABELS[what] ?? what})`
+}
+
 export function askLabel(ask: Ask): string {
   if (ask.kind === 'question') {
     return 'чекає на відповідь (питання)'
@@ -72,6 +88,7 @@ export class EventDetector {
   private readonly limitMarksKey: string
   private readonly seen = new Map<string, Seen>()
   private readonly seenAsks = new Set<string>()
+  private readonly unanswered = new Map<string, { since: number; isReported: boolean }>()
   private isFirstTick = true
   private lastTickAt: number | null = null
   private quietUntil = 0
@@ -98,6 +115,7 @@ export class EventDetector {
       ...(this.isFirstTick ? [] : this.detectLimits(limits)),
       ...sessions.flatMap(session => this.detect(session, isWaking)),
       ...this.detectAsks(sessions, asks),
+      ...sessions.flatMap(session => this.detectTerminalWait(at, session, asks)),
     ]
 
     this.isFirstTick = false
@@ -151,6 +169,28 @@ export class EventDetector {
     }
 
     return events
+  }
+
+  private detectTerminalWait(at: number, session: SessionWithStatus, asks: readonly Ask[]): DetectedEvent[] {
+    const isShown = asks.some(ask => ask.sessionId === session.id)
+
+    if (session.waitingFor === null || session.status === 'offline' || isShown) {
+      this.unanswered.delete(session.id)
+
+      return []
+    }
+
+    const wait = this.unanswered.get(session.id) ?? { since: at, isReported: this.isFirstTick }
+
+    this.unanswered.set(session.id, wait)
+
+    if (wait.isReported || at - wait.since < TERMINAL_WAIT_MS) {
+      return []
+    }
+
+    wait.isReported = true
+
+    return [{ kind: 'terminalWait', session, what: session.waitingFor.what }]
   }
 
   private detectAsks(sessions: readonly SessionWithStatus[], asks: readonly Ask[]): DetectedEvent[] {

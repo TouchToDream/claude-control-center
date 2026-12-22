@@ -37,6 +37,8 @@ const ENGINE_NOTE = /^\s*<(?:task-notification|system-reminder)>/
 const TASK_SUMMARY = /<summary>([\s\S]*?)<\/summary>/
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit', 'MultiEdit'])
 
+type NewRowFields = Omit<Row, 'seq' | 'sessionId' | 'viaPanel' | 'ts' | 'detail'> & { viaPanel?: boolean; detail?: string | null }
+
 export type Change = {
   rows: Row[]
   rateLimits: RateLimit[] | null
@@ -83,6 +85,7 @@ export function blankSession(id: string, now: number): SessionState {
     check: null,
     continuedFrom: null,
     turnError: false,
+    waitingFor: null,
     recentWork: [],
     turnHadWork: false,
     work: {
@@ -143,9 +146,10 @@ function applyEvent(
   event: ModEvent,
   change: Change,
 ): void {
-  const addRow = (row: Omit<Row, 'seq' | 'sessionId' | 'viaPanel' | 'ts'> & { viaPanel?: boolean }) => {
+  const addRow = (row: NewRowFields) => {
     const stored = store.addRow({
       viaPanel: false,
+      detail: null,
       ...row,
       sessionId: session.id,
       ts: event.at,
@@ -294,13 +298,14 @@ type Block = {
   id?: string
   name?: string
   summary?: string
+  detail?: string
   tool_use_id?: string
   is_error?: boolean
 }
 
 function applyRow(
   event: ModEvent,
-  addRow: (row: Omit<Row, 'seq' | 'sessionId' | 'viaPanel' | 'ts'> & { viaPanel?: boolean }) => void,
+  addRow: (row: NewRowFields) => void,
 ): void {
   const agentId = (event.agentId as string | undefined) ?? null
   const uuid = String(event.uuid)
@@ -339,6 +344,7 @@ function applyRow(
         text: block.summary ?? '',
         tool: block.name ?? null,
         toolUseId: block.id ?? null,
+        detail: block.detail ?? null,
         isError: false,
       })
     }

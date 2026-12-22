@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { telegramAction } from './api.ts'
+import { loadCollapsed, toggleCollapsed } from './collapsed.ts'
 import { Icon } from './Icon.tsx'
 import { ago, isLive, isRunning, repoKey, STATUS_LABEL } from './model.ts'
 import type { SessionView, Snapshot, Status, Unbridged } from './model.ts'
+import { browserStore } from './storage.ts'
 import { unreadSessions } from './unread.ts'
 import { isContinued } from './succession.ts'
 
@@ -61,6 +63,22 @@ function closedAt(session: SessionView): number {
 
 function lastActivity(session: SessionView): number {
   return Math.max(session.lastTurnEndAt ?? 0, session.lastTurnStartAt ?? 0, session.lastUserAt ?? 0, session.startedAt)
+}
+
+function CollapsedSummary({ group, unread }: { group: RepoGroup; unread: ReadonlySet<string> }) {
+  const asking = group.live.filter(session => session.status === 'ask').length
+  const failed = group.live.filter(session => session.status === 'fail').length
+  const running = group.live.filter(isRunning).length
+  const hasUnread = [...group.live, ...group.closed].some(session => unread.has(session.id))
+
+  return (
+    <>
+      {asking > 0 && <span className="repo-state text-ask">питає{asking > 1 && `: ${asking}`}</span>}
+      {asking === 0 && failed > 0 && <span className="repo-state text-fail">помилка</span>}
+      {asking === 0 && failed === 0 && running > 0 && <span className="repo-state text-work">працює{running > 1 && `: ${running}`}</span>}
+      {hasUnread && <UnreadDot />}
+    </>
+  )
 }
 
 function UnreadDot() {
@@ -199,6 +217,7 @@ type Props = {
 
 export function Sidebar({ snapshot, selected, clock, onOpen, onNewSession }: Props) {
   const [showClosed, setShowClosed] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => loadCollapsed(browserStore()))
   const allGroups = groupByRepo(snapshot.sessions)
   const groups = showClosed ? allGroups : allGroups.filter(group => group.live.length > 0)
   const closedCount = allGroups.reduce((sum, group) => sum + group.closed.length, 0)
@@ -207,11 +226,25 @@ export function Sidebar({ snapshot, selected, clock, onOpen, onNewSession }: Pro
   return (
     <nav className="sidebar" aria-label="Репозиторії та сесії">
       <div className="sidebar-list">
-        {groups.map(group => (
-          <section key={group.key} className="repo">
-            <div className="repo-head">
-              <span className="repo-name">{group.name}</span>
-              {group.live.length > 0 && <span className="repo-count mono">{group.live.length}</span>}
+        {groups.map(group => {
+          const isCollapsed = collapsed.includes(group.key)
+          const hidesSelected = isCollapsed && [...group.live, ...group.closed].some(session => session.id === selected)
+
+          return (
+          <section key={group.key} className={`repo ${isCollapsed ? 'collapsed' : ''}`}>
+            <div className={`repo-head ${hidesSelected ? 'selected' : ''}`}>
+              <button
+                type="button"
+                className="ghost repo-toggle"
+                aria-expanded={!isCollapsed}
+                title={isCollapsed ? `Розгорнути ${group.name}` : `Згорнути ${group.name}`}
+                onClick={() => setCollapsed(current => toggleCollapsed(browserStore(), current, group.key))}
+              >
+                <Icon name="chevron" />
+                <span className="repo-name">{group.name}</span>
+                {group.live.length > 0 && <span className="repo-count mono">{group.live.length}</span>}
+                {isCollapsed && <CollapsedSummary group={group} unread={unread} />}
+              </button>
               {snapshot.telegram.isReady && (
                 <button
                   type="button"
@@ -239,7 +272,7 @@ export function Sidebar({ snapshot, selected, clock, onOpen, onNewSession }: Pro
                 <Icon name="plus" />
               </button>
             </div>
-            {group.live.map(session => (
+            {!isCollapsed && group.live.map(session => (
               <LiveRow
                 key={session.id}
                 session={session}
@@ -249,11 +282,12 @@ export function Sidebar({ snapshot, selected, clock, onOpen, onNewSession }: Pro
                 onOpen={onOpen}
               />
             ))}
-            {showClosed && group.closed.length > 0 && (
+            {!isCollapsed && showClosed && group.closed.length > 0 && (
               <ClosedSessions sessions={group.closed} selected={selected} unread={unread} clock={clock} onOpen={onOpen} />
             )}
           </section>
-        ))}
+          )
+        })}
         {allGroups.length === 0 && (
           <p className="small muted empty-hint">
             Сесій із мостом поки немає. Запусти claude із встановленим модом, і вона з’явиться тут.

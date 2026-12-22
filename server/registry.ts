@@ -11,6 +11,7 @@ export type RegistryEntry = {
   kind: string | null
   entrypoint: string | null
   status: string | null
+  waitingFor?: string | null
   startedAt: number
   isAlive: boolean
 }
@@ -51,6 +52,7 @@ function parseEntry(path: string): RegistryEntry[] {
         kind: typeof raw.kind === 'string' ? raw.kind : null,
         entrypoint: typeof raw.entrypoint === 'string' ? raw.entrypoint : null,
         status: typeof raw.status === 'string' ? raw.status : null,
+        waitingFor: typeof raw.waitingFor === 'string' ? raw.waitingFor : null,
         startedAt: typeof raw.startedAt === 'number' ? raw.startedAt : 0,
         isAlive: isAlive(raw.pid),
       },

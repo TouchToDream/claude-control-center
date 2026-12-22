@@ -1,6 +1,7 @@
 const PATHS = {
   plus: 'M12 5v14M5 12h14',
   pencil: 'M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4',
+  chevron: 'M9 6l6 6-6 6',
   close: 'M6 6l12 12M18 6L6 18',
   stop: 'M7 7h10v10H7z',
   play: 'M8 5.5v13l10.5-6.5L8 5.5z',

@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
+import rehypeHighlight from 'rehype-highlight'
 import remarkGfm from 'remark-gfm'
 import {
   abortTurn,
@@ -15,7 +16,7 @@ import {
 import { ButtonsDialog } from './ButtonsDialog.tsx'
 import { QuickButtons } from './QuickButtons.tsx'
 import { composeMessage, previewUrl, restoreAttachments, shortLabel, splitAttachments } from './attachments.ts'
-import { AskCard } from './AskCard.tsx'
+import { AskCard, TerminalWaitCard } from './AskCard.tsx'
 import { DiffDialog } from './DiffDialog.tsx'
 import { loadAttachments, loadDraft, saveAttachments, saveDraft } from './drafts.ts'
 import { isTypingIn } from './focus.ts'
@@ -28,15 +29,20 @@ import { Progress } from './Progress.tsx'
 import { shellCommand } from './shell.ts'
 import { browserStore } from './storage.ts'
 import { ChecksPanel } from './ChecksPanel.tsx'
+import { ToolBlock, ToolGroup } from './ToolBlock.tsx'
+import { buildTranscript } from './transcript.ts'
+import type { TranscriptItem } from './transcript.ts'
 
 const HISTORY_PAGE = 400
 const MARKDOWN_PLUGINS = [remarkGfm]
+const HTML_PLUGINS = [rehypeHighlight]
+const TERMINAL_WAIT_MS = 2000
 const PINNED_DISTANCE = 120
 
 const AssistantText = memo(function AssistantText({ text }: { text: string }) {
   return (
     <div className="row-assistant">
-      <Markdown remarkPlugins={MARKDOWN_PLUGINS}>{text}</Markdown>
+      <Markdown remarkPlugins={MARKDOWN_PLUGINS} rehypePlugins={HTML_PLUGINS}>{text}</Markdown>
     </div>
   )
 })
@@ -82,15 +88,6 @@ function RowItem({ row }: { row: Row }) {
     return <AssistantText text={row.text} />
   }
 
-  if (row.kind === 'tool') {
-    return (
-      <div className="row-tool mono">
-        <span className="muted">{row.tool}</span>
-        {row.text !== row.tool && <span>{row.text}</span>}
-      </div>
-    )
-  }
-
   if (row.kind === 'result') {
     return (
       <details className={`row-result ${row.isError ? 'failed' : ''}`} open={row.toolUseId?.startsWith('shell-') === true}>
@@ -107,13 +104,27 @@ function RowItem({ row }: { row: Row }) {
   return <div className="row-notice small muted">{row.text}</div>
 }
 
+function TranscriptEntry({ item, cwd, isAsking }: { item: TranscriptItem; cwd: string; isAsking: boolean }) {
+  if (item.kind === 'group') {
+    return <ToolGroup item={item} cwd={cwd} />
+  }
+
+  return item.kind === 'tool' ? <ToolBlock item={item} cwd={cwd} isAsking={isAsking} /> : <RowItem row={item.row} />
+}
+
+function firstSeq(item: TranscriptItem): number {
+  return item.kind === 'group' ? (item.tools[0]?.row.seq ?? 0) : item.row.seq
+}
+
 function Conversation({
   session,
   rows,
+  isAsking,
   onRows,
 }: {
   session: SessionView
   rows: readonly Row[]
+  isAsking: boolean
   onRows: (update: (current: Row[]) => Row[]) => void
 }) {
   const [showAgents, setShowAgents] = useState(false)
@@ -124,6 +135,8 @@ function Conversation({
     () => rows.filter(row => showAgents || row.agentId === null),
     [rows, showAgents],
   )
+  const isBusy = session.turnId !== null
+  const items = useMemo(() => buildTranscript(visible, isBusy), [visible, isBusy])
   const agentRows = rows.length - rows.filter(row => row.agentId === null).length
 
   const scrollToEnd = () => {
@@ -188,8 +201,8 @@ function Conversation({
           Тут з’явиться переписка. Рядки, написані до підключення мосту, панель не бачить.
         </p>
       )}
-      {visible.map(row => (
-        <RowItem key={row.seq} row={row} />
+      {items.map(item => (
+        <TranscriptEntry key={`${item.kind}-${firstSeq(item)}`} item={item} cwd={session.cwd} isAsking={isAsking} />
       ))}
     </div>
   )
@@ -321,11 +334,15 @@ function OutboxNotes({
   )
 }
 
-function ClosedNote({ session, clock }: { session: SessionView; clock: number }) {
+function closedAgo(ms: number): string {
+  return ms < 60_000 ? 'щойно' : `${ago(ms)} тому`
+}
+
+function ClosedNote({ session, clock, wakesOnMessage }: { session: SessionView; clock: number; wakesOnMessage: boolean }) {
   const text =
     session.endedAt === null
       ? 'Немає зв’язку із сесією. Вона з’явиться знову, щойно мод відповість.'
-      : `Сесію закрито ${ago(clock - session.endedAt)} тому. Переписка збережена.`
+      : `Сесію закрито ${closedAgo(clock - session.endedAt)}. ${wakesOnMessage ? 'Напиши повідомлення, і вона продовжиться з того ж місця.' : 'Переписка збережена.'}`
 
   return <div className="closed-note small muted">{text}</div>
 }
@@ -690,7 +707,7 @@ function SidePanel({
           <span className={`dot status-${session.status} ${isRunning(session) ? 'pulse' : ''}`} />
           <div>
             <div>Основний</div>
-            <div className="small muted">{session.activity}</div>
+            <div className="small muted agent-activity">{session.activity}</div>
           </div>
         </div>
         {agents.map(agent => (
@@ -752,6 +769,9 @@ export function SessionScreen({ session, snapshot, rows, outbox, clock, onRows, 
   useEffect(() => saveAttachments(browserStore(), session.id, attachments), [session.id, attachments])
   const isOffline = session.status === 'offline'
   const canResume = session.endedAt !== null
+  const wakesOnMessage = canResume && session.isBackground
+  const isWaitingInTerminal =
+    !isOffline && asks.length === 0 && session.waitingFor !== null && clock - session.waitingFor.since > TERMINAL_WAIT_MS
 
   return (
     <div className={`session ${isSideOpen ? 'side-open' : ''}`}>
@@ -810,11 +830,12 @@ export function SessionScreen({ session, snapshot, rows, outbox, clock, onRows, 
           </div>
           {isRenaming && !isOffline && <RenameForm session={session} onDone={() => setIsRenaming(false)} />}
         </div>
-        <Conversation session={session} rows={rows} onRows={onRows} />
+        <Conversation session={session} rows={rows} isAsking={asks.length > 0} onRows={onRows} />
         <div className="session-bottom">
           {asks.map(ask => (
             <AskCard key={ask.id} ask={ask} session={session} />
           ))}
+          {isWaitingInTerminal && <TerminalWaitCard session={session} />}
           <OutboxNotes
             session={session}
             outbox={outbox}
@@ -828,9 +849,8 @@ export function SessionScreen({ session, snapshot, rows, outbox, clock, onRows, 
           {!isOffline && (
             <QuickButtons session={session} buttons={snapshot.buttons ?? []} onEdit={() => setIsEditingButtons(true)} />
           )}
-          {isOffline ? (
-            <ClosedNote session={session} clock={clock} />
-          ) : (
+          {isOffline && <ClosedNote session={session} clock={clock} wakesOnMessage={wakesOnMessage} />}
+          {(!isOffline || wakesOnMessage) && (
             <Composer
               session={session}
               draft={draft}

@@ -2,7 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import { clip, redact } from './redact.ts'
 import { withOutputCopy } from './tee.ts'
 
-const MOD_VERSION = '0.10.1'
+const MOD_VERSION = '0.11.0'
 const TICK_MS = 1500
 const FLUSH_MS = 700
 const DOWN_RETRY_MS = 5000
@@ -11,7 +11,9 @@ const COMMANDS_EVERY_MS = 60_000
 const BUFFER_LIMIT = 2000
 const BATCH_BYTES = 1_500_000
 const TEXT_LIMIT = 16_000
-const RESULT_LIMIT = 4000
+const RESULT_LIMIT = 8000
+const DETAIL_LIMIT = 6000
+const PEER_LIMIT = 4000
 const SUMMARY_LIMIT = 300
 const TAIL_LIMIT = 6000
 const LONG_POLL_MS = 25_000
@@ -19,7 +21,6 @@ const ASK_WAIT_MS = 6 * 60 * 60 * 1000
 const OPEN_COMMAND = 'control-center'
 const SKIPPED_DOORS = new Set(['attachment', 'hook-context', 'queue', 'tool-message'])
 const ROW_DOORS = ['prompt', 'command', 'response', 'tool-result', 'delivery', 'compaction', 'notice'] as const
-const PERSON_ONLY_TOOLS = new Set(['ExitPlanMode'])
 const SLASH_COMMAND = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/
 const WANTS_OUTPUT = /test|spec|phpunit|pest|jest|vitest|gh\s+pr|pint|cs-fixer|eslint|lint|prettier|biome|phpstan|analy[sz]e|psalm|\btsc\b|typecheck/i
 const PEER_ENVELOPE = /<cross-session-message[^>]*from-name="([^"]*)"[^>]*>([\s\S]*?)<\/cross-session-message>/
@@ -40,8 +41,6 @@ type AskRecord = {
   status: 'pending' | 'answered' | 'terminal' | 'expired'
   answer: { decision?: 'allow' | 'deny'; message?: string; answers?: Record<string, string> } | null
 }
-
-type CheckMemo = { rule: string | null }
 
 type ModelOverride = { model: string | null; effort: string | null }
 
@@ -64,8 +63,6 @@ const bridge = {
   modelJson: '',
   unreadInjection: null as string | null,
   override: null as ModelOverride | null,
-  checks: new Map<string, CheckMemo>(),
-  openAsks: new Map<string, string>(),
 }
 
 function report(event: Report): void {
@@ -515,6 +512,28 @@ function blockText(content: unknown): string {
     .join('\n')
 }
 
+function detailText(input: unknown, key: string): string | undefined {
+  const value = field(input, key)
+
+  return typeof value === 'string' ? mask(value, DETAIL_LIMIT) : undefined
+}
+
+function detailOf(tool: string, input: unknown): string | undefined {
+  if (tool === 'Bash') {
+    return JSON.stringify({ command: detailText(input, 'command'), description: detailText(input, 'description') })
+  }
+
+  if (tool === 'Edit') {
+    return JSON.stringify({ before: detailText(input, 'old_string'), after: detailText(input, 'new_string') })
+  }
+
+  if (tool === 'Write') {
+    return JSON.stringify({ after: detailText(input, 'content') })
+  }
+
+  return undefined
+}
+
 function toBlocks(content: unknown): unknown[] {
   const list = typeof content === 'string' ? [{ type: 'text', text: content }] : content
 
@@ -532,7 +551,9 @@ function toBlocks(content: unknown): unknown[] {
     if (type === 'tool_use') {
       const name = String(field(block, 'name') ?? '')
 
-      return [{ type, id: field(block, 'id'), name, summary: summarize(name, field(block, 'input')) }]
+      const input = field(block, 'input')
+
+      return [{ type, id: field(block, 'id'), name, summary: summarize(name, input), detail: detailOf(name, input) }]
     }
 
     if (type === 'tool_result') {
@@ -548,10 +569,6 @@ function toBlocks(content: unknown): unknown[] {
 
     return []
   })
-}
-
-function askKey(tool: string, summary: string): string {
-  return `${tool}:${summary}`
 }
 
 async function postAsk(
@@ -596,16 +613,6 @@ async function waitForAnswer($: Dollar, id: string, signal: AbortSignal): Promis
   }
 
   return null
-}
-
-function settleAskOf(tool: string, summary: string, $: Dollar): void {
-  const key = askKey(tool, summary)
-  const id = bridge.openAsks.get(key)
-
-  if (id !== undefined) {
-    bridge.openAsks.delete(key)
-    closeAsk($, id, 'terminal')
-  }
 }
 
 function askId(): string {
@@ -756,7 +763,7 @@ export const register: Register = on => {
   on('session.send', async ($, e, next) => {
     const sent = await next(e)
 
-    report({ t: 'peer_send', to: e.to, text: mask(e.text, RESULT_LIMIT), ok: sent.isDelivered })
+    report({ t: 'peer_send', to: e.to, text: mask(e.text, PEER_LIMIT), ok: sent.isDelivered })
 
     return sent
   })
@@ -767,7 +774,7 @@ export const register: Register = on => {
     report({
       t: 'peer_receive',
       from: envelope?.[1] ?? e.origin.kind,
-      text: mask((envelope?.[2] ?? e.text).trim(), RESULT_LIMIT),
+      text: mask((envelope?.[2] ?? e.text).trim(), PEER_LIMIT),
     })
 
     return next(e)
@@ -816,7 +823,6 @@ export const register: Register = on => {
         ? ((await answerQuestion($, input, () => next(e), next.signal)) as Awaited<ReturnType<typeof next>>)
         : await next(forwarded)
 
-    settleAskOf(tool, summary, $)
     bridge.gitDirty = true
     report({
       t: 'tool_end',
@@ -831,67 +837,5 @@ export const register: Register = on => {
     })
 
     return ran
-  })
-
-  on('tool.check', async ($, e, next) => {
-    const decided = await next(e)
-
-    if (decided.decision === 'ask') {
-      bridge.checks.set(askKey(e.tool, summarize(e.tool, e.input)), {
-        rule: decided.rule ?? decided.hook ?? decided.setting ?? null,
-      })
-
-      if (bridge.checks.size > 200) {
-        bridge.checks.delete(bridge.checks.keys().next().value as string)
-      }
-    }
-
-    return decided
-  })
-
-  on('classic.PermissionRequest', async ($, e, next) => {
-    const under = await next(e)
-
-    if (under.decision !== undefined || e.tool_name === 'AskUserQuestion') {
-      return under
-    }
-
-    const id = askId()
-    const summary = summarize(e.tool_name, e.tool_input)
-    const key = askKey(e.tool_name, summary)
-    const blockedBy = PERSON_ONLY_TOOLS.has(e.tool_name) ? e.tool_name : (bridge.checks.get(key)?.rule ?? null)
-    const posted = await postAsk($, {
-      id,
-      kind: 'permission',
-      tool: e.tool_name,
-      summary,
-      detail: mask(JSON.stringify(e.tool_input, null, 2), TEXT_LIMIT),
-      agentId: e.agent_id ?? null,
-      blockedBy,
-    })
-
-    if (!posted) {
-      return under
-    }
-
-    bridge.openAsks.set(key, id)
-
-    if (blockedBy !== null) {
-      return under
-    }
-
-    const ask = await waitForAnswer($, id, next.signal)
-
-    bridge.openAsks.delete(key)
-
-    if (ask?.status !== 'answered' || ask.answer?.decision === undefined) {
-      closeAsk($, id, 'terminal')
-
-      return under
-    }
-
-    return ask.answer.decision === 'allow'
-      ? { ...under, decision: { behavior: 'allow' as const } }
-      : { ...under, decision: { behavior: 'deny' as const, message: ask.answer.message ?? 'Відхилено в панелі' } }
   })
 }

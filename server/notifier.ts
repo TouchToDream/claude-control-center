@@ -1,4 +1,4 @@
-import { askLabel, EventDetector, letter, LIMIT_NAMES, testsLabel } from './events.ts'
+import { askLabel, EventDetector, letter, LIMIT_NAMES, terminalWaitLabel, testsLabel } from './events.ts'
 import type { DetectedEvent, SessionWithStatus } from './events.ts'
 import type { Store } from './store.ts'
 import type { Secrets } from './secrets.ts'
@@ -11,14 +11,14 @@ export type { SessionWithStatus } from './events.ts'
 const SETTINGS_KEY = 'telegram'
 const LIMIT_MARKS_KEY = 'telegramLimits'
 const WAIT_BEFORE_SENDING_MS = 45_000
-const LONG_TURN_MS = 2 * 60_000
+const DEFAULT_DONE_MINUTES = 2
 const QUEUE_LIMIT = 50
 
-export const NOTIFY_EVENTS = ['ask', 'testsFailed', 'turnError', 'crashed', 'done', 'testsPassed', 'limit'] as const
+export const NOTIFY_EVENTS = ['question', 'permission', 'turnError', 'crashed', 'done', 'testsFailed', 'testsPassed', 'limit'] as const
 
 export type NotifyEvent = (typeof NOTIFY_EVENTS)[number]
 
-const LOUD_EVENTS: ReadonlySet<NotifyEvent> = new Set(['ask', 'testsFailed', 'turnError', 'crashed'])
+const LOUD_EVENTS: ReadonlySet<NotifyEvent> = new Set(['question', 'permission', 'testsFailed', 'turnError', 'crashed'])
 
 export type TelegramSettings = {
   enabled: boolean
@@ -26,6 +26,7 @@ export type TelegramSettings = {
   chatTitle: string | null
   botName: string | null
   events: Record<NotifyEvent, boolean>
+  doneMinutes: number
   projects: string[]
 }
 
@@ -44,6 +45,7 @@ function defaultSettings(): TelegramSettings {
     chatTitle: null,
     botName: null,
     events: Object.fromEntries(NOTIFY_EVENTS.map(event => [event, true])) as Record<NotifyEvent, boolean>,
+    doneMinutes: DEFAULT_DONE_MINUTES,
     projects: [],
   }
 }
@@ -74,8 +76,10 @@ export class Notifier {
   settings(): TelegramSettings {
     const stored = JSON.parse(this.store.meta(SETTINGS_KEY) ?? '{}') as Partial<TelegramSettings>
     const defaults = defaultSettings()
+    const { ask, ...events } = (stored.events ?? {}) as Partial<Record<NotifyEvent | 'ask', boolean>>
+    const fromOldSwitch = ask === undefined ? {} : { question: ask, permission: ask }
 
-    return { ...defaults, ...stored, events: { ...defaults.events, ...stored.events } }
+    return { ...defaults, ...stored, events: { ...defaults.events, ...fromOldSwitch, ...events } }
   }
 
   update(changes: Partial<TelegramSettings>): TelegramSettings {
@@ -155,7 +159,17 @@ export class Notifier {
       case 'ask': {
         const { ask } = event
 
-        return add('ask', askLabel(ask), at + WAIT_BEFORE_SENDING_MS, () => this.store.ask(ask.id)?.status !== 'pending')
+        return add(ask.kind, askLabel(ask), at + WAIT_BEFORE_SENDING_MS, () => this.store.ask(ask.id)?.status !== 'pending')
+      }
+      case 'terminalWait': {
+        const since = session.waitingFor?.since
+
+        return add(
+          'permission',
+          terminalWaitLabel(event.what),
+          at + WAIT_BEFORE_SENDING_MS,
+          () => this.store.sessions.get(session.id)?.waitingFor?.since !== since,
+        )
       }
       case 'testsFailed':
       case 'testsPassed':
@@ -167,7 +181,7 @@ export class Notifier {
       case 'lost':
         return
       case 'done': {
-        if (event.workedMs < LONG_TURN_MS) {
+        if (event.workedMs < settings.doneMinutes * 60_000) {
           return
         }
 

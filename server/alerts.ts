@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { askLabel, EventDetector, LIMIT_NAMES, testsLabel } from './events.ts'
+import { askLabel, EventDetector, LIMIT_NAMES, terminalWaitLabel, testsLabel } from './events.ts'
 import type { DetectedEvent, SessionWithStatus } from './events.ts'
 import type { Store } from './store.ts'
 import { MAC_EVENTS } from './types.ts'
-import type { Alert, Ask, MacEvent, RateLimit } from './types.ts'
+import type { Alert, Ask, MacEvent, RateLimit, SessionState } from './types.ts'
 
 export { MAC_EVENTS } from './types.ts'
 export type { Alert, MacEvent } from './types.ts'
@@ -14,6 +14,7 @@ const LIMIT_MARKS_KEY = 'macAlertLimits'
 export type MacAlertSettings = {
   enabled: boolean
   events: Record<MacEvent, boolean>
+  doneMinutes: number
 }
 
 export type Viewing = {
@@ -23,10 +24,18 @@ export type Viewing = {
 
 type Draft = Omit<Alert, 'id' | 'createdAt' | 'readAt'>
 
+const DEFAULT_EVENTS: ReadonlySet<MacEvent> = new Set(['question', 'permission', 'turnError', 'gone'])
+const DEFAULT_DONE_MINUTES = 2
+
+function terminalAskId(session: SessionState): string | null {
+  return session.waitingFor === null ? null : `terminal:${session.id}:${session.waitingFor.since}`
+}
+
 function defaultSettings(): MacAlertSettings {
   return {
     enabled: true,
-    events: Object.fromEntries(MAC_EVENTS.map(event => [event, event !== 'limit'])) as Record<MacEvent, boolean>,
+    events: Object.fromEntries(MAC_EVENTS.map(event => [event, DEFAULT_EVENTS.has(event)])) as Record<MacEvent, boolean>,
+    doneMinutes: DEFAULT_DONE_MINUTES,
   }
 }
 
@@ -34,12 +43,14 @@ function sessionDraft(session: SessionWithStatus, event: MacEvent, body: string,
   return { sessionId: session.id, event, title: `${session.repoName} · ${session.name}`, body, askId }
 }
 
-function draftFor(event: DetectedEvent): Draft | null {
+function draftFor(event: DetectedEvent): Draft {
   switch (event.kind) {
     case 'ask':
       return event.ask.kind === 'question'
         ? sessionDraft(event.session, 'question', 'питає тебе', event.ask.id)
         : sessionDraft(event.session, 'permission', askLabel(event.ask), event.ask.id)
+    case 'terminalWait':
+      return sessionDraft(event.session, 'permission', terminalWaitLabel(event.what), terminalAskId(event.session))
     case 'done': {
       const count = event.session.files.length
 
@@ -61,7 +72,7 @@ function draftFor(event: DetectedEvent): Draft | null {
         askId: null,
       }
     case 'testsPassed':
-      return null
+      return sessionDraft(event.session, 'testsPassed', testsLabel(event.session))
   }
 }
 
@@ -78,12 +89,16 @@ export class MacAlerts {
     const stored = JSON.parse(this.store.meta(SETTINGS_KEY) ?? '{}') as Partial<MacAlertSettings>
     const defaults = defaultSettings()
 
-    return { enabled: stored.enabled ?? defaults.enabled, events: { ...defaults.events, ...stored.events } }
+    return { enabled: stored.enabled ?? defaults.enabled, events: { ...defaults.events, ...stored.events }, doneMinutes: stored.doneMinutes ?? defaults.doneMinutes }
   }
 
-  update(changes: { enabled?: boolean; events?: Partial<Record<MacEvent, boolean>> }): MacAlertSettings {
+  update(changes: { enabled?: boolean; events?: Partial<Record<MacEvent, boolean>>; doneMinutes?: number }): MacAlertSettings {
     const current = this.settings()
-    const settings = { enabled: changes.enabled ?? current.enabled, events: { ...current.events, ...changes.events } }
+    const settings = {
+      enabled: changes.enabled ?? current.enabled,
+      events: { ...current.events, ...changes.events },
+      doneMinutes: changes.doneMinutes ?? current.doneMinutes,
+    }
 
     this.store.setMeta(SETTINGS_KEY, JSON.stringify(settings))
 
@@ -102,10 +117,11 @@ export class MacAlerts {
 
     for (const event of this.detector.tick(at, sessions, asks, limits)) {
       const draft = draftFor(event)
-      const isWanted = draft !== null && settings.enabled && settings.events[draft.event]
-      const isInView = draft?.sessionId != null && viewing.sessionIds.has(draft.sessionId)
+      const isShort = event.kind === 'done' && event.workedMs < settings.doneMinutes * 60_000
+      const isWanted = settings.enabled && settings.events[draft.event] && !isShort
+      const isInView = draft.sessionId !== null && viewing.sessionIds.has(draft.sessionId)
 
-      if (draft !== null && isWanted && !isInView) {
+      if (isWanted && !isInView) {
         const alert: Alert = { ...draft, id: randomUUID(), createdAt: at, readAt: null }
 
         this.store.addAlert(alert)
@@ -131,7 +147,7 @@ export class MacAlerts {
   }
 
   private settled(sessions: readonly SessionWithStatus[], asks: readonly Ask[]): string[] {
-    const pending = new Set(asks.map(ask => ask.id))
+    const pending = new Set([...asks.map(ask => ask.id), ...sessions.map(terminalAskId)])
     const byId = new Map(sessions.map(session => [session.id, session]))
 
     return this.unread()
