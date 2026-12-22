@@ -1,6 +1,6 @@
 import type { Row } from './model.ts'
 
-export type ToolItem = { kind: 'tool'; row: Row; result: Row | null }
+export type ToolItem = { kind: 'tool'; row: Row; result: Row | null; isRunning: boolean }
 export type GroupItem = { kind: 'group'; tools: ToolItem[] }
 export type TranscriptItem = { kind: 'row'; row: Row } | ToolItem | GroupItem
 
@@ -13,23 +13,38 @@ export type ToolDetail = {
   after?: string
 }
 
-const GROUP_FROM = 3
-const NEVER_GROUPED = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Agent', 'AskUserQuestion', 'ExitPlanMode'])
+const GROUP_FROM = 2
+const EDITS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+const NEVER_GROUPED = new Set([...EDITS, 'Agent', 'Task', 'AskUserQuestion', 'ExitPlanMode'])
+const LEADING_CD = /^\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;|\n)\s*/
 const ESCAPES = /\u001b\[[0-9;?]*[ -/]*[@-~]/g
 const CWD_NOTE = /\n?(?:Shell cwd was reset to|Session cwd remains) [^\n]*\s*$/
 const NO_OUTPUT = /^\(Bash completed with no output\)\s*$/
 const DIFF_CELLS_LIMIT = 400_000
 
+export function isPanelShell(row: Row): boolean {
+  return row.toolUseId?.startsWith('shell-') === true
+}
+
 function isGrouped(item: TranscriptItem): item is ToolItem {
-  return item.kind === 'tool' && !NEVER_GROUPED.has(item.row.tool ?? '') && item.row.toolUseId?.startsWith('shell-') !== true
+  return (
+    item.kind === 'tool' &&
+    !item.isRunning &&
+    item.result?.isError !== true &&
+    !NEVER_GROUPED.has(item.row.tool ?? '') &&
+    !isPanelShell(item.row)
+  )
 }
 
 export function buildTranscript(rows: readonly Row[], isBusy: boolean): TranscriptItem[] {
   const calls = new Set(rows.flatMap(row => (row.kind === 'tool' && row.toolUseId !== null ? [row.toolUseId] : [])))
   const results = new Map(rows.flatMap(row => (row.kind === 'result' && row.toolUseId !== null ? [[row.toolUseId, row] as const] : [])))
-  const items = rows.flatMap((row): TranscriptItem[] => {
+  const lastText = rows.findLastIndex(row => row.kind !== 'tool' && row.kind !== 'result')
+  const items = rows.flatMap((row, index): TranscriptItem[] => {
     if (row.kind === 'tool') {
-      return [{ kind: 'tool', row, result: row.toolUseId === null ? null : (results.get(row.toolUseId) ?? null) }]
+      const result = row.toolUseId === null ? null : (results.get(row.toolUseId) ?? null)
+
+      return [{ kind: 'tool', row, result, isRunning: isBusy && result === null && index > lastText }]
     }
 
     const isShownWithCall = row.kind === 'result' && row.toolUseId !== null && calls.has(row.toolUseId)
@@ -45,20 +60,44 @@ export function buildTranscript(rows: readonly Row[], isBusy: boolean): Transcri
       end += 1
     }
 
-    const isStillGoing = isBusy && end === items.length
-
-    if (end - index >= GROUP_FROM && !isStillGoing) {
+    if (end - index >= GROUP_FROM) {
       grouped.push({ kind: 'group', tools: items.slice(index, end) as ToolItem[] })
       index = end
     } else {
-      const next = Math.max(end, index + 1)
-
-      grouped.push(...items.slice(index, next))
-      index = next
+      grouped.push(items[index] as TranscriptItem)
+      index += 1
     }
   }
 
   return grouped
+}
+
+export function withoutCd(command: string): string {
+  const rest = command.replace(LEADING_CD, '')
+
+  return rest.trim() === '' ? command : rest
+}
+
+export function firstLine(text: string): string {
+  return text.split('\n').find(line => line.trim() !== '')?.trim() ?? ''
+}
+
+export function errorLine(text: string): string {
+  return firstLine(text.replace(/^Exit code \d+\n/, ''))
+}
+
+export function durationLabel(ms: number): string {
+  const seconds = Math.round(ms / 1000)
+
+  if (seconds < 1) {
+    return ''
+  }
+
+  return seconds < 60 ? `${seconds} с` : `${Math.floor(seconds / 60)} хв ${seconds % 60} с`
+}
+
+export function groupDuration(tools: readonly ToolItem[]): number {
+  return tools.reduce((sum, item) => sum + (item.result === null ? 0 : item.result.ts - item.row.ts), 0)
 }
 
 export function parseDetail(detail: string | null | undefined): ToolDetail {
@@ -148,14 +187,12 @@ export function groupLabel(tools: readonly ToolItem[]): string {
   const reads = count(['Read'])
   const searches = count(['Grep', 'Glob', 'WebSearch', 'WebFetch', 'ToolSearch'])
   const others = tools.length - commands - reads - searches
-  const failed = tools.filter(item => item.result?.isError === true).length
 
   return [
     commands > 0 ? plural(commands, 'команда', 'команди', 'команд') : null,
     reads > 0 ? `читання: ${reads}` : null,
     searches > 0 ? `пошук: ${searches}` : null,
     others > 0 ? `інше: ${others}` : null,
-    failed > 0 ? `з помилкою: ${failed}` : null,
   ]
     .filter(part => part !== null)
     .join(' · ')

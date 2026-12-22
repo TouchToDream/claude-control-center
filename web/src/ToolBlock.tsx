@@ -1,11 +1,25 @@
-import { memo, useMemo, useState } from 'react'
-import { cleanOutput, diffLines, groupLabel, linesLabel, parseDetail, preview, shortPath } from './transcript.ts'
+import { memo, useEffect, useMemo, useState } from 'react'
+import { Icon } from './Icon.tsx'
+import {
+  cleanOutput,
+  diffLines,
+  durationLabel,
+  errorLine,
+  firstLine,
+  groupDuration,
+  groupLabel,
+  isPanelShell,
+  linesLabel,
+  parseDetail,
+  preview,
+  shortPath,
+  withoutCd,
+} from './transcript.ts'
 import type { GroupItem, ToolItem } from './transcript.ts'
 
-const OUTPUT_LINES = 4
+const OUTPUT_LINES = 12
 const DIFF_LINES = 14
 const COMMAND_LINES = 3
-const QUIET_TOOLS = new Set(['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'ToolSearch', 'Skill'])
 
 function MoreButton({ hidden, isOpen, onToggle }: { hidden: number; isOpen: boolean; onToggle: () => void }) {
   return (
@@ -60,57 +74,127 @@ function Command({ text }: { text: string }) {
   )
 }
 
-export const ToolBlock = memo(
-  function ToolBlock({ item, cwd, isAsking }: { item: ToolItem; cwd: string; isAsking: boolean }) {
-    const { row, result } = item
-    const detail = parseDetail(row.detail)
-    const isShell = row.tool === 'Bash'
-    const isError = result?.isError === true
-    const state = result === null ? 'running' : isError ? 'failed' : 'done'
-    const output = result === null ? '' : cleanOutput(result.text)
-    const isShownInAsk = isAsking && result === null
-    const isQuiet = QUIET_TOOLS.has(row.tool ?? '') && !isError
-    const counts =
-      detail.after === undefined ? null : diffLines(detail.before ?? '', detail.after)
-    const added = counts?.filter(piece => piece.sign === '+').length ?? 0
-    const removed = counts?.filter(piece => piece.sign === '-').length ?? 0
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now())
 
-    return (
-      <div className={`tool ${state}`}>
-        <div className="tool-head">
-          <span className="tool-dot" aria-hidden="true" />
-          <span className="tool-name">{row.tool}</span>
-          <span className={isShell ? 'tool-note' : 'tool-target mono'}>
-            {isShell ? (detail.description ?? '') : row.text === row.tool ? '' : shortPath(row.text, cwd)}
-          </span>
-          {counts !== null && (
-            <span className="tool-counts mono">
-              <span className="text-added">+{added}</span> <span className="text-fail">−{removed}</span>
-            </span>
-          )}
-        </div>
-        {isShell && !isShownInAsk && <Command text={detail.command ?? row.text} />}
-        {detail.after !== undefined && !isShownInAsk && <DiffPreview before={detail.before ?? ''} after={detail.after} />}
-        {!isQuiet && output !== '' && <Output text={output} isError={isError} />}
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+
+    return () => window.clearInterval(timer)
+  }, [])
+
+  return <span className="tool-meta">{durationLabel(now - since)}</span>
+}
+
+type ToolProps = { item: ToolItem; cwd: string; isAsking: boolean }
+
+function OpenTool({ item, cwd, isAsking }: ToolProps) {
+  const { row, result } = item
+  const detail = parseDetail(row.detail)
+  const isShell = row.tool === 'Bash'
+  const isError = result?.isError === true
+  const output = result === null ? '' : cleanOutput(result.text)
+  const isShownInAsk = isAsking && result === null
+
+  return (
+    <div className={`tool ${item.isRunning ? 'running' : isError ? 'failed' : 'done'}`}>
+      <div className="tool-head">
+        <span className={`tool-dot ${item.isRunning ? 'pulse' : ''}`} aria-hidden="true" />
+        <span className="tool-name">{row.tool}</span>
+        <span className={isShell ? 'tool-note' : 'tool-target mono'}>
+          {isShell ? (detail.description ?? '') : row.text === row.tool ? '' : shortPath(row.text, cwd)}
+        </span>
+        {item.isRunning && <Elapsed since={row.ts} />}
       </div>
+      {isShell && !isShownInAsk && <Command text={withoutCd(detail.command ?? row.text)} />}
+      {detail.after !== undefined && !isShownInAsk && <DiffPreview before={detail.before ?? ''} after={detail.after} />}
+      {output !== '' && <Output text={output} isError={isError} />}
+    </div>
+  )
+}
+
+function ToolLine({ item, cwd }: { item: ToolItem; cwd: string }) {
+  const [isOpen, setIsOpen] = useState(false)
+  const { row, result } = item
+  const detail = useMemo(() => parseDetail(row.detail), [row.detail])
+  const output = useMemo(() => (result === null ? '' : cleanOutput(result.text)), [result])
+  const counts = useMemo(
+    () => (detail.after === undefined ? null : diffLines(detail.before ?? '', detail.after)),
+    [detail],
+  )
+  const isShell = row.tool === 'Bash'
+  const isError = result?.isError === true
+  const command = detail.command ?? row.text
+  const label = isShell
+    ? (detail.description ?? firstLine(withoutCd(command)))
+    : row.text === row.tool ? '' : firstLine(shortPath(row.text, cwd))
+  const isLabelCode = !isShell || detail.description === undefined
+
+  return (
+    <div className={`tool-line ${isError ? 'failed' : ''}`}>
+      <button type="button" className="ghost tool-line-head" aria-expanded={isOpen} onClick={() => setIsOpen(value => !value)}>
+        <span className="tool-mark" aria-label={isError ? 'Помилка' : undefined}>
+          {isError ? '✕' : result === null ? '·' : '✓'}
+        </span>
+        {!isShell && <span className="tool-name">{row.tool}</span>}
+        <span className={`tool-line-label ellipsis ${isLabelCode ? 'mono' : ''}`}>{label}</span>
+        {isError && <span className="tool-line-error ellipsis mono">{errorLine(output)}</span>}
+        {counts !== null && !isError && (
+          <span className="tool-meta mono">
+            <span className="text-added">+{counts.filter(piece => piece.sign === '+').length}</span>{' '}
+            <span className="text-fail">−{counts.filter(piece => piece.sign === '-').length}</span>
+          </span>
+        )}
+        {counts === null && !isError && output !== '' && (
+          <span className="tool-meta">{linesLabel(output.split('\n').length)}</span>
+        )}
+      </button>
+      {isOpen && (
+        <div className="tool-line-body">
+          {isShell && <Command text={command} />}
+          {detail.after !== undefined && <DiffPreview before={detail.before ?? ''} after={detail.after} />}
+          {output !== '' && (counts === null || isError) && <Output text={output} isError={isError} />}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export const ToolBlock = memo(
+  function ToolBlock({ item, cwd, isAsking }: ToolProps) {
+    return item.isRunning || isPanelShell(item.row) ? (
+      <OpenTool item={item} cwd={cwd} isAsking={isAsking} />
+    ) : (
+      <ToolLine item={item} cwd={cwd} />
     )
   },
   (left, right) =>
     left.item.row === right.item.row &&
     left.item.result === right.item.result &&
+    left.item.isRunning === right.item.isRunning &&
     left.cwd === right.cwd &&
     left.isAsking === right.isAsking,
 )
 
 export function ToolGroup({ item, cwd }: { item: GroupItem; cwd: string }) {
+  const [isOpen, setIsOpen] = useState(false)
+
   return (
-    <details className="tool-group">
-      <summary>{groupLabel(item.tools)}</summary>
-      <div className="tool-group-body">
-        {item.tools.map(tool => (
-          <ToolBlock key={tool.row.seq} item={tool} cwd={cwd} isAsking={false} />
-        ))}
-      </div>
-    </details>
+    <div className="tool-group">
+      <button type="button" className="ghost tool-line-head" aria-expanded={isOpen} onClick={() => setIsOpen(value => !value)}>
+        <span className={`tool-chevron ${isOpen ? 'open' : ''}`}>
+          <Icon name="chevron" />
+        </span>
+        <span className="tool-line-label">{groupLabel(item.tools)}</span>
+        <span className="tool-meta">{durationLabel(groupDuration(item.tools))}</span>
+      </button>
+      {isOpen && (
+        <div className="tool-group-body">
+          {item.tools.map(tool => (
+            <ToolBlock key={tool.row.seq} item={tool} cwd={cwd} isAsking={false} />
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
