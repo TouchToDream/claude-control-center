@@ -1228,7 +1228,7 @@ p {
 }
 
 .row-assistant {
-  max-width: min(86ch, 100%);
+  max-width: 100%;
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
