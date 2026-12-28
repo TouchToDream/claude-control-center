@@ -174,6 +174,7 @@ export function createApp(options: AppOptions): App {
   const waiters = new Map<string, Set<Waiter>>()
   let rateLimits: RateLimit[] = JSON.parse(store.meta('rateLimits') ?? '[]') as RateLimit[]
   let unbridged: RegistryEntry[] = []
+  const pinHandled = new Map<string, number>()
   let broadcastTimer: NodeJS.Timeout | null = null
   let ticks = 0
 
@@ -450,8 +451,30 @@ export function createApp(options: AppOptions): App {
     }
   }
 
+  // Claude Code stops an unpinned background session after an hour idle, whoever started it.
+  // Once per process: a pin the person removes in Claude Code stays removed.
+  const pinBackground = (entries: readonly RegistryEntry[]) => {
+    const running = entries.filter(entry => entry.isAlive && entry.kind === 'bg')
+    const runningIds = new Set(running.map(entry => entry.sessionId))
+
+    for (const id of pinHandled.keys()) {
+      if (!runningIds.has(id)) {
+        pinHandled.delete(id)
+      }
+    }
+
+    for (const entry of running) {
+      if (pinHandled.get(entry.sessionId) !== entry.pid && pin(entry.sessionId, true)) {
+        pinHandled.set(entry.sessionId, entry.pid)
+      }
+    }
+  }
+
   const syncRegistry = () => {
     const entries = registry()
+
+    pinBackground(entries)
+
     const known = new Set<string>()
 
     for (const entry of entries) {
@@ -1151,6 +1174,7 @@ export function createApp(options: AppOptions): App {
         const entry = registry().find(candidate => candidate.sessionId === session.id && candidate.isAlive)
 
         if (entry?.kind === 'bg') {
+          pinHandled.set(session.id, entry.pid)
           pin(session.id, false)
 
           const stopped = await stopBackground(session.cwd, session.id)

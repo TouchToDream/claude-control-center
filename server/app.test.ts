@@ -34,6 +34,7 @@ const stopped: string[][] = []
 const started: string[][] = []
 const dispatched: string[] = []
 const pinned: [string, boolean][] = []
+let pinAnswer = true
 const telegramSent: string[] = []
 const opened: unknown[][] = []
 let savedToken: string | null = null
@@ -45,7 +46,7 @@ before(async () => {
     pin: (sessionId, isPinned) => {
       pinned.push([sessionId, isPinned])
 
-      return true
+      return pinAnswer
     },
     start: async (cwd, prompt, _modDir, name) => {
       started.push([cwd, name, prompt])
@@ -1388,6 +1389,39 @@ test('sessions started from the panel are pinned until they are closed there', a
   registryEntries = [{ ...registryEntry(process.pid, 'pin-me', 'idle'), kind: 'bg' }]
   await panel('/api/panel/sessions/pin-me/close', { method: 'POST', body: '{}' })
   assert.deepEqual(pinned.at(-1), ['pin-me', false])
+  registryEntries = []
+})
+
+test('a background session started outside the panel is pinned once per process, with or without the mod', async () => {
+  const pinsOf = (id: string) => pinned.filter(([sessionId]) => sessionId === id).map(([, isPinned]) => isPinned)
+  const background = (pid: number, id: string) => ({ ...registryEntry(pid, id, 'idle'), kind: 'bg' })
+
+  await hello('shell-bg')
+  await hello('shell-term')
+  pinAnswer = false
+  registryEntries = [
+    background(process.pid, 'shell-bg'),
+    background(process.pid, 'shell-bg-no-mod'),
+    { ...background(process.pid, 'shell-bg-dead'), isAlive: false },
+    { ...registryEntry(process.pid, 'shell-term', 'idle'), kind: 'interactive' },
+  ]
+  await waitUntil(() => pinsOf('shell-bg').length > 0)
+  pinAnswer = true
+  await waitUntil(() => pinsOf('shell-bg-no-mod').length > 1)
+
+  const settled = pinsOf('shell-bg').length
+
+  await new Promise(done => setTimeout(done, 1500))
+  assert.equal(pinsOf('shell-bg').length, settled)
+  assert.deepEqual(pinsOf('shell-bg-dead'), [])
+  assert.deepEqual(pinsOf('shell-term'), [])
+
+  await panel('/api/panel/sessions/shell-bg/close', { method: 'POST', body: '{}' })
+  await new Promise(done => setTimeout(done, 1500))
+  assert.equal(pinsOf('shell-bg').at(-1), false)
+
+  registryEntries = [background(process.ppid, 'shell-bg')]
+  await waitUntil(() => pinsOf('shell-bg').at(-1) === true)
   registryEntries = []
 })
 
