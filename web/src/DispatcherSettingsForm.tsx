@@ -5,6 +5,7 @@ import { Icon } from './Icon.tsx'
 import type { Catalog } from './model.ts'
 
 const PREFIX = /^[A-Z][A-Z0-9]{1,9}$/
+const SITE = /^(https?:\/\/)?[a-z0-9-]+\.atlassian\.net(\/.*)?$/i
 
 export function DispatcherSettingsForm({
   catalog,
@@ -45,6 +46,12 @@ export function DispatcherSettingsForm({
   const save = () => {
     const isValid = prefixes.every(item => PREFIX.test(item.prefix) && item.path !== '')
     const isUnique = new Set(prefixes.map(item => item.prefix)).size === prefixes.length
+
+    if (prefixes.some(item => (item.site ?? '').trim() !== '' && !SITE.test((item.site ?? '').trim()))) {
+      setError('Сайт Jira має вигляд назва.atlassian.net')
+
+      return
+    }
 
     if (!isValid || !isUnique) {
       setError(isUnique ? 'Для кожного префікса потрібні латинські літери й проєкт' : 'Префікси не мають повторюватися')
@@ -123,7 +130,7 @@ export function DispatcherSettingsForm({
       </div>
       {pathError !== null && <p className="small text-fail">{pathError}</p>}
       <h2>Тикети Jira</h2>
-      <p className="muted small">Тикет із таким префіксом іде в цей проєкт, а сесія дістає назву за номером тикета.</p>
+      <p className="muted small">Якщо вказано сайт, диспетчер читає тикет через Jira з .mcp.json цього проєкту й вибирає проєкт за змістом. Інакше тикет типово йде в цей проєкт.</p>
       {prefixes.map((item, index) => {
         const change = (update: Partial<typeof item>) =>
           setPrefixes(current => current.map((other, position) => (position === index ? { ...other, ...update } : other)))
@@ -148,6 +155,13 @@ export function DispatcherSettingsForm({
               isChanged={false}
               isDisabled={false}
               onChange={path => change({ path: path ?? '' })}
+            />
+            <input
+              className="field task-path mono"
+              aria-label="Сайт Jira"
+              placeholder="назва.atlassian.net"
+              value={item.site ?? ''}
+              onChange={event => change({ site: event.target.value })}
             />
             <button
               type="button"

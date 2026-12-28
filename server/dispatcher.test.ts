@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { describeProject, dispatch, EMPTY_SETTINGS, findTickets, firstPrompt, parseAnswer, parseSettings, systemPrompt } from './dispatcher.ts'
+import { describeProject, dispatch as dispatchWith, EMPTY_SETTINGS, findTickets, firstPrompt, parseAnswer, parseSettings, systemPrompt } from './dispatcher.ts'
 import type { DispatchRequest } from './dispatcher.ts'
+import type { Ticket } from './tickets.ts'
 
 const debug = { name: 'debugging', description: 'Find the cause' }
 const project = (name: string, skills: string[]) =>
@@ -13,6 +14,9 @@ const projects = [project('api', ['php', 'jira']), project('app', [])]
 const settings = { projects: {}, prefixes: [{ prefix: 'ABC', path: '/work/api' }], added: [] }
 const request = (text: string, changes: Partial<DispatchRequest> = {}): DispatchRequest => ({ text, project: null, attachments: 0, answers: [], ...changes })
 const answer = (sessions: object[], rest: object = {}) => async () => ({ summary: 's', question: null, options: [], sessions, ...rest })
+const unread = async () => null
+const dispatch = (...args: [DispatchRequest, typeof projects, typeof settings, Parameters<typeof dispatchWith>[3]]) => dispatchWith(...args, unread)
+const ticket: Ticket = { title: 'Upload fails', type: 'Bug', labels: ['mobile'], components: [], epic: '', description: 'src/photos.ts' }
 
 test('a plan keeps only known projects and the skills they have', async () => {
   const result = await dispatch(
@@ -29,6 +33,7 @@ test('a plan keeps only known projects and the skills they have', async () => {
   assert.deepEqual(result, {
     kind: 'plan',
     summary: 's',
+    tickets: [],
     sessions: [
       { project: '/work/api', name: 'Login', skills: ['php', 'debugging'], task: 'fix api' },
       { project: '/work/app', name: 'App', skills: [], task: 'fix login' },
@@ -61,6 +66,48 @@ test('a known ticket names the session and points to its project', async () => {
   assert.deepEqual(findTickets('utf-8, ABC-1, abc-1 і xabc-2, abc-3д', settings.prefixes).map(ticket => ticket.key), ['ABC-1'])
 })
 
+test('what the ticket says goes to the dispatcher and outweighs the prefix', async () => {
+  let prompt = ''
+  const result = await dispatchWith(
+    request('do ABC-7'),
+    projects,
+    settings,
+    async (_system, text) => {
+      prompt = text
+
+      return { sessions: [{ project: 'app', name: 'x', skills: [], task: 't' }] }
+    },
+    async () => ticket,
+  )
+
+  assert.match(prompt, /<ticket key="ABC-7">\nTitle: Upload fails\nType: Bug\nLabels: mobile\nDescription:\nsrc\/photos\.ts\n<\/ticket>/)
+  assert.match(prompt, /Only if the ticket does not show which project it concerns, use api\./)
+  assert.doesNotMatch(prompt, /belongs to api/)
+  assert.deepEqual(result.kind === 'plan' && [result.tickets, result.sessions[0]?.project], [[{ key: 'ABC-7', title: 'Upload fails' }], '/work/app'])
+})
+
+test('a ticket that cannot be read leaves the prefix, and at most three are read', async () => {
+  const read: string[] = []
+  let prompt = ''
+  const ask = async (_system: string, text: string) => {
+    prompt = text
+
+    return { sessions: [{ project: 'api', name: 'x', skills: [], task: 't' }] }
+  }
+  const reader = async ({ key }: { key: string }) => {
+    read.push(key)
+    throw new Error('jira is down')
+  }
+  const result = await dispatchWith(request('ABC-1 ABC-2 ABC-3 ABC-4'), projects, settings, ask, reader)
+
+  assert.deepEqual(read, ['ABC-1', 'ABC-2', 'ABC-3'])
+  assert.match(prompt, /Ticket ABC-1 belongs to api/)
+  assert.equal(result.kind === 'plan' && result.tickets.length, 4)
+
+  await dispatchWith(request('ABC-1', { project: '/work/app' }), projects, settings, ask, reader)
+  assert.equal(read.length, 3)
+})
+
 test('without a plan there is a question or a card to fill by hand', async () => {
   const asked = await dispatch(request('fix it'), projects, settings, answer([], { question: 'Де?', options: ['api', 'app'] }))
   const empty = await dispatch(request('fix it'), projects, settings, answer([]))
@@ -73,6 +120,7 @@ test('without a plan there is a question or a card to fill by hand', async () =>
   assert.deepEqual(failed, {
     kind: 'manual',
     message: 'usage limit reached',
+    tickets: [{ key: 'ABC-7', title: null }],
     sessions: [{ project: '/work/api', name: 'ABC-7', skills: [], task: 'do ABC-7' }],
   })
 })
@@ -114,4 +162,10 @@ test('settings are cleaned and wrong prefixes refused', () => {
   assert.equal(parseSettings(null), null)
   assert.deepEqual(parseSettings({ projects: {}, prefixes: [], added: ['/b', '/b', 'c', 1] })?.added, ['/b'])
   assert.deepEqual(parseSettings({ projects: {}, prefixes: [] }, { ...EMPTY_SETTINGS, added: ['/kept'] })?.added, ['/kept'])
+
+  const site = (value: string) => parseSettings({ projects: {}, prefixes: [{ prefix: 'AB', path: '/a', site: value }] })
+
+  assert.equal(site(' https://Shop.atlassian.net/browse/AB-1 ')?.prefixes[0]?.site, 'shop.atlassian.net')
+  assert.deepEqual(site('')?.prefixes, [{ prefix: 'AB', path: '/a' }])
+  assert.equal(site('example.com'), null)
 })

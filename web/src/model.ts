@@ -110,7 +110,7 @@ export type CatalogProject = {
   skills: Skill[]
 }
 
-export type TicketPrefix = { prefix: string; path: string }
+export type TicketPrefix = { prefix: string; path: string; site?: string }
 
 export type Catalog = { projects: CatalogProject[]; prefixes: TicketPrefix[] }
 
@@ -129,10 +129,12 @@ export type DispatchRequest = {
   answers: { question: string; answer: string }[]
 }
 
+export type PlanTicket = { key: string; title: string | null }
+
 export type Dispatch =
-  | { kind: 'plan'; summary: string; sessions: PlannedSession[] }
+  | { kind: 'plan'; summary: string; tickets: PlanTicket[]; sessions: PlannedSession[] }
   | { kind: 'question'; question: string; options: string[] }
-  | { kind: 'manual'; message: string; sessions: PlannedSession[] }
+  | { kind: 'manual'; message: string; tickets: PlanTicket[]; sessions: PlannedSession[] }
 
 export type TimelineEntry = { sessionId: string; ts: number; status: Status }
 

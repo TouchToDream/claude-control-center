@@ -53,6 +53,7 @@ before(async () => {
       return name === 'broken' ? { id: null, output: '', error: 'spawn failed' } : { id: 'abcd1234', output: 'backgrounded', error: null }
     },
     projects: () => ['/work/repo'],
+    readTicket: async () => null,
     askDispatcher: async (_system, prompt) => {
       dispatched.push(prompt)
 

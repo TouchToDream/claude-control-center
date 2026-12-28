@@ -41,6 +41,8 @@ import { computeStage, computeStatus } from './status.ts'
 import type { Store } from './store.ts'
 import { createTelegramApi, TelegramError } from './telegram.ts'
 import type { TelegramApi } from './telegram.ts'
+import { readJiraTicket } from './tickets.ts'
+import type { ReadTicket } from './tickets.ts'
 import { findOutputFile, outputTarget, readOutput } from './testWatch.ts'
 import { mediaType, pruneUploads, saveUpload, UPLOAD_LIMIT, uploadPath } from './uploads.ts'
 import type {
@@ -129,6 +131,7 @@ export type AppOptions = {
   stop?: (cwd: string, sessionId: string) => Promise<BackgroundResult>
   start?: (cwd: string, prompt: string, modDir: string | null, name: string) => Promise<BackgroundResult>
   askDispatcher?: AskDispatcher
+  readTicket?: ReadTicket
   projects?: (roots: readonly string[]) => string[]
   pin: (sessionId: string, isPinned: boolean) => boolean
   clientBacklogLimit?: number
@@ -154,6 +157,7 @@ export function createApp(options: AppOptions): App {
   const stopBackground = options.stop ?? stopBackgroundSession
   const startBackground = options.start ?? startBackgroundSession
   const askDispatcher = options.askDispatcher ?? askClaude
+  const readTicket = options.readTicket ?? readJiraTicket
   const listProjects = options.projects ?? findProjects
   const { pin } = options
   const clientBacklogLimit = options.clientBacklogLimit ?? CLIENT_BACKLOG_LIMIT
@@ -246,7 +250,9 @@ export function createApp(options: AppOptions): App {
     }))
     const attachments = Number(body.attachments) || 0
 
-    return json(response, 200, await dispatch({ text, project, attachments, answers }, offered, dispatcherSettings(), askDispatcher))
+    const plan = await dispatch({ text, project, attachments, answers }, offered, dispatcherSettings(), askDispatcher, readTicket)
+
+    return json(response, 200, plan)
   }
 
   const handleTasks = async (request: IncomingMessage, response: ServerResponse) => {

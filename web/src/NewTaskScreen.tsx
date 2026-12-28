@@ -289,6 +289,12 @@ function Plan({ task, projects }: { task: Task; projects: readonly CatalogProjec
 
   return (
     <section className="task-plan" aria-label="План">
+      {task.tickets.map(ticket => (
+        <p key={ticket.key} className="small">
+          <span className="mono">{ticket.key}</span>{' '}
+          {ticket.title ?? <span className="muted">тикет не прочитано, підказка лише за префіксом</span>}
+        </p>
+      ))}
       {task.summary !== '' && <p className="muted">{task.summary}</p>}
       {task.cards.map(card => (
         <Card key={card.key} card={card} projects={projects} />

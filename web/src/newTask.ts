@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { askDispatcher, startTasks } from './api.ts'
-import type { Attachment, PlannedSession } from './model.ts'
+import type { Attachment, PlannedSession, PlanTicket } from './model.ts'
 import { browserStore } from './storage.ts'
 
 export const NEW_TASK = 'new'
@@ -25,6 +25,7 @@ export type Task = {
   question: string
   options: string[]
   summary: string
+  tickets: PlanTicket[]
   error: string | null
   cards: TaskCard[]
   opening: string | null
@@ -41,6 +42,7 @@ export function emptyTask(project: string | null = null): Task {
     question: '',
     options: [],
     summary: '',
+    tickets: [],
     error: null,
     cards: [],
     opening: null,
@@ -135,6 +137,7 @@ export async function requestPlan(answers: Task['answers']): Promise<void> {
       changeTask({
         phase: 'plan',
         summary: result.kind === 'plan' ? result.summary : '',
+        tickets: result.tickets,
         error: result.kind === 'manual' ? `${result.message}. Вибери проєкт і скіли сам.` : null,
         cards: result.sessions.map(newCard),
       })
@@ -153,6 +156,7 @@ export function planByHand(): void {
     taskId: crypto.randomUUID(),
     phase: 'plan',
     summary: '',
+    tickets: [],
     error: null,
     cards: [newCard({ project: project ?? '', name: '', skills: [], task: text })],
   })
