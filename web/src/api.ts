@@ -88,6 +88,10 @@ export function closeSession(sessionId: string): Promise<Response> {
   return post(`/api/panel/sessions/${sessionId}/close`, {})
 }
 
+export function terminateSession(sessionId: string): Promise<Response> {
+  return post(`/api/panel/sessions/${sessionId}/terminate`, {})
+}
+
 export function answerAsk(id: string, answer: unknown): Promise<Response> {
   return post(`/api/panel/asks/${id}/answer`, answer)
 }

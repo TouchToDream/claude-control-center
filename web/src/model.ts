@@ -212,6 +212,10 @@ export function canForceMessage(session: SessionView): boolean {
   return hasModVersion(session, 4)
 }
 
+export function isHeldAtExit(session: SessionView): boolean {
+  return session.waitingFor?.what === 'exit dialog'
+}
+
 export function isRunning(session: SessionView): boolean {
   return session.status === 'work' || session.status === 'tests'
 }

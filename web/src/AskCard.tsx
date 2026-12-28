@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { answerAsk } from './api.ts'
+import { answerAsk, terminateSession } from './api.ts'
 import type { Ask, SessionView } from './model.ts'
+import { isHeldAtExit } from './model.ts'
 import { CopyLine } from './SessionActions.tsx'
 import { DiffPreview } from './ToolBlock.tsx'
 import { shortPath } from './transcript.ts'
@@ -67,9 +68,42 @@ const WAITS: Record<string, string> = {
   'sandbox request': 'просить дозвіл пісочниці',
   'worker request': 'чекає на рішення для субагента',
   'goal proposal': 'чекає, чи підтвердиш мету',
+  'dialog open': 'не приймає повідомлення: відкрите вікно',
+}
+
+function ExitCard({ session }: { session: SessionView }) {
+  const [error, setError] = useState<string | null>(null)
+
+  return (
+    <div className="ask">
+      <div className="ask-title">Claude Code перепитує в терміналі, чи закрити сесію</div>
+      <p className="small ask-note">
+        Зазвичай він питає, чи лишити worktree. Якщо закрити звідси, worktree, гілка й незакомічені файли лишаться, а
+        фонові команди сесії зупиняться. Щоб видалити worktree або передумати, відповідай у терміналі
+        {session.terminal === null ? '' : ` (${session.terminal})`}.
+      </p>
+      <div className="ask-buttons">
+        <button
+          type="button"
+          className="ghost ask-button"
+          onClick={() => {
+            setError(null)
+            terminateSession(session.id).catch(() => setError('Не вдалося закрити: у терміналі вже щось змінилося'))
+          }}
+        >
+          Закрити, worktree лишити
+        </button>
+      </div>
+      {error !== null && <p className="small text-fail">{error}</p>}
+    </div>
+  )
 }
 
 export function TerminalWaitCard({ session }: { session: SessionView }) {
+  if (isHeldAtExit(session)) {
+    return <ExitCard session={session} />
+  }
+
   return (
     <div className="ask">
       <div className="ask-title">Сесія {WAITS[session.waitingFor?.what ?? ''] ?? 'чекає на тебе'} в терміналі</div>

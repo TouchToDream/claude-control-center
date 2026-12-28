@@ -26,7 +26,7 @@ import { findProjects, readProject, resolveProject } from './projects.ts'
 import { absolutePath, isSafePath, openInIde, readDiff } from './changes.ts'
 import { checkVerdict, commandPatterns, describeCheck, parseCheckProgress, toolName } from './checks.ts'
 import { applyCheckProgress, applyEvents, applyTestProgress, dismissRun, finishRun } from './ingest.ts'
-import { TERMINAL_WAITS } from './events.ts'
+import { EXIT_DIALOG, OPEN_DIALOG, TERMINAL_WAITS } from './events.ts'
 import { Notifier, NOTIFY_EVENTS } from './notifier.ts'
 import type { NotifyEvent } from './notifier.ts'
 import { permissionAsk, permissionDecision } from './permission.ts'
@@ -408,8 +408,26 @@ export function createApp(options: AppOptions): App {
     }
   }
 
+  const pendingExit = (sessionId: string) => store.pendingMessages(EXIT_COMMAND).find(item => item.sessionId === sessionId)
+
+  // A dialog the person opened in the terminal is their own business until it holds back what the panel sent.
+  const heldByDialog = (session: SessionState): string | null => {
+    if (session.turnId !== null || session.runningTool !== null) {
+      return null
+    }
+
+    if (pendingExit(session.id)?.status === 'claimed') {
+      return EXIT_DIALOG
+    }
+
+    const latest = store.outboxFor(session.id, 1)[0]
+
+    return latest?.status === 'queued' || latest?.status === 'claimed' ? OPEN_DIALOG : null
+  }
+
   const syncWaiting = (session: SessionState, entry: RegistryEntry) => {
-    const what = entry.isAlive && entry.status === 'waiting' ? (entry.waitingFor ?? null) : null
+    const reported = entry.isAlive && entry.status === 'waiting' ? (entry.waitingFor ?? null) : null
+    const what = reported === OPEN_DIALOG ? heldByDialog(session) : reported
     const isWaiting = what !== null && TERMINAL_WAITS.has(what)
 
     if (isWaiting && session.waitingFor?.what !== what) {
@@ -482,6 +500,13 @@ export function createApp(options: AppOptions): App {
         session.waitingFor = null
         store.touch(session)
         scheduleBroadcast()
+      }
+    }
+
+    for (const item of store.pendingMessages(EXIT_COMMAND)) {
+      // Left in the queue, it would close the session again right after it is resumed.
+      if ((store.sessions.get(item.sessionId)?.endedAt ?? null) !== null) {
+        publishOutbox(store.settleOutbox(item.id, 'delivered', null, at))
       }
     }
   }
@@ -587,6 +612,19 @@ export function createApp(options: AppOptions): App {
     const isFree = session?.turnId === null && session.runningTool === null && entry?.status === 'idle'
 
     if (!isFree || entry === undefined) {
+      return false
+    }
+
+    process.kill(entry.pid, 'SIGTERM')
+
+    return true
+  }
+
+  const terminateAtExitDialog = (session: SessionState): boolean => {
+    const entry = registry().find(candidate => candidate.sessionId === session.id && candidate.isAlive)
+    const isHeld = entry?.status === 'waiting' && entry.waitingFor === OPEN_DIALOG && heldByDialog(session) === EXIT_DIALOG
+
+    if (!isHeld) {
       return false
     }
 
@@ -1120,11 +1158,17 @@ export function createApp(options: AppOptions): App {
           return json(response, stopped.error === null ? 200 : 502, { ok: stopped.error === null })
         }
 
-        const item = store.enqueue(session.id, 'message', EXIT_COMMAND, now())
+        const item = pendingExit(session.id) ?? store.enqueue(session.id, 'message', EXIT_COMMAND, now())
 
         publishOutbox(item)
 
         return json(response, 200, { item })
+      }
+
+      if (parts[4] === 'terminate' && request.method === 'POST') {
+        return terminateAtExitDialog(session)
+          ? json(response, 200, { ok: true })
+          : json(response, 409, { error: 'no_exit_dialog' })
       }
 
       if (parts[4] === 'resume' && request.method === 'POST') {

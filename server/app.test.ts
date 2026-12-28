@@ -1330,6 +1330,56 @@ test('the registry shows a wait the panel cannot answer', async () => {
   registryEntries = []
 })
 
+const dialogOpen = (pid: number, id: string): RegistryEntry => ({ ...registryEntry(pid, id, 'waiting'), waitingFor: 'dialog open' })
+const waitOf = (id: string) => store.sessions.get(id)?.waitingFor?.what ?? null
+const claim = async (id: string) =>
+  ((await (await mod(`/api/mod/poll?session=${id}&idle=1`)).json()) as { commands: { id: string; text: string }[] }).commands[0]
+
+test('an exit held by a dialog is shown, asked for once, and the panel can finish it', async () => {
+  const child = spawn('sleep', ['30'])
+  const exited = new Promise(done => child.once('exit', (_code, signal) => done(signal)))
+  const close = () => panel('/api/panel/sessions/held/close', { method: 'POST', body: '{}' })
+  const terminate = () => panel('/api/panel/sessions/held/terminate', { method: 'POST', body: '{}' })
+
+  await hello('held')
+  registryEntries = [registryEntry(child.pid as number, 'held', 'idle')]
+  assert.equal((await terminate()).status, 409)
+
+  await close()
+  assert.equal((await claim('held'))?.text, '/exit')
+  registryEntries = [dialogOpen(child.pid as number, 'held')]
+  await waitUntil(() => waitOf('held') === 'exit dialog')
+
+  await close()
+  assert.equal(store.outboxFor('held', 9).length, 1)
+
+  assert.equal((await terminate()).status, 200)
+  assert.equal(await exited, 'SIGTERM')
+
+  registryEntries = []
+  await waitUntil(() => store.outboxFor('held', 1)[0]?.status === 'delivered')
+})
+
+test('an open dialog counts as a wait only while it holds a message from the panel', async () => {
+  await hello('menu')
+  registryEntries = [dialogOpen(process.pid, 'menu')]
+  await panel('/api/panel/sessions/menu/messages', { method: 'POST', body: JSON.stringify({ text: 'привіт' }) })
+  await waitUntil(() => waitOf('menu') === 'dialog open')
+
+  const command = await claim('menu')
+
+  await mod(`/api/mod/commands/${command?.id}`, { method: 'POST', body: JSON.stringify({ status: 'delivered' }) })
+  await waitUntil(() => waitOf('menu') === null)
+  registryEntries = []
+})
+
+test('an exit still in the queue does not outlive the session', async () => {
+  await hello('late-exit')
+  await panel('/api/panel/sessions/late-exit/close', { method: 'POST', body: '{}' })
+  await events('late-exit', [{ t: 'session_end', at: Date.now(), reason: 'other' }])
+  await waitUntil(() => store.outboxFor('late-exit', 1)[0]?.status === 'delivered')
+})
+
 test('sessions started from the panel are pinned until they are closed there', async () => {
   await hello('pin-me')
   await startTask([{ project: '/work/repo', name: 'pin', skills: [], task: 'hi' }])

@@ -57,6 +57,7 @@ const TERMINAL_POSES: Record<string, { pose: Pose; text: string }> = {
   'sandbox request': { pose: 'permission', text: 'дозвіл пісочниці в терміналі' },
   'worker request': { pose: 'permission', text: 'запит субагента в терміналі' },
   'goal proposal': { pose: 'plan', text: 'підтвердження мети в терміналі' },
+  'exit dialog': { pose: 'question', text: 'підтвердження виходу' },
 }
 
 const CHECK_NAMES: Record<string, string> = { lint: 'лінтер', analysis: 'аналіз коду', tests: 'тести' }

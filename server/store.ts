@@ -326,6 +326,11 @@ export class Store {
     return raw === undefined ? null : toOutbox(raw)
   }
 
+  /** Claimed ones first. */
+  pendingMessages(text: string): OutboxItem[] {
+    return this.all<RawOutbox>(`SELECT * FROM outbox WHERE status IN ('queued', 'claimed') AND text = ? ORDER BY status`, text).map(toOutbox)
+  }
+
   outboxFor(sessionId: string, limit: number): OutboxItem[] {
     return this.all<RawOutbox>(
       `SELECT * FROM outbox WHERE session_id = ? ORDER BY created_at DESC LIMIT ?`,

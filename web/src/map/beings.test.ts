@@ -44,6 +44,7 @@ const CASES: { title: string; session: SessionView; asks?: Ask[]; pose: Pose; te
   { title: 'a plan', session: session('ask'), asks: [ask({ tool: 'ExitPlanMode' })], pose: 'plan', text: 'затвердь план' },
   { title: 'a terminal permission', session: session('ask', { waitingFor: { what: 'permission prompt', since: NOW } }), pose: 'permission', text: 'дозвіл у терміналі' },
   { title: 'a terminal question', session: session('ask', { waitingFor: { what: 'input needed', since: NOW } }), pose: 'question', text: 'питання в терміналі' },
+  { title: 'an exit to confirm', session: session('ask', { waitingFor: { what: 'exit dialog', since: NOW } }), pose: 'question', text: 'підтвердження виходу' },
   { title: 'an unknown terminal wait', session: session('ask', { waitingFor: { what: 'something', since: NOW } }), pose: 'question', text: 'чекає на тебе в терміналі' },
   { title: 'failed tests', session: session('fail'), pose: 'failed', text: 'тести впали · 2 хв' },
   { title: 'a failed turn', session: session('fail', { turnError: true }), pose: 'broken', text: 'хід завершився помилкою · 2 хв' },

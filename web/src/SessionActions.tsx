@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { closeSession, renameSession, resumeSession } from './api.ts'
+import { closeSession, renameSession, resumeSession, terminateSession } from './api.ts'
 import { Icon } from './Icon.tsx'
 import type { SessionView } from './model.ts'
-import { isRunning } from './model.ts'
+import { isHeldAtExit, isRunning } from './model.ts'
 
 const NAME_LIMIT = 80
 
@@ -57,7 +57,9 @@ export function CloseDialog({ session, onClose }: { session: SessionView; onClos
   const [error, setError] = useState<string | null>(null)
 
   const confirm = () => {
-    closeSession(session.id)
+    const close = isHeldAtExit(session) ? terminateSession : closeSession
+
+    close(session.id)
       .then(onClose)
       .catch(() => setError('Не вдалося закрити сесію'))
   }

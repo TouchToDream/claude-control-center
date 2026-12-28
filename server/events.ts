@@ -48,12 +48,19 @@ export function letter(session: SessionState, status: string, workedMs: number |
   ].join('\n')
 }
 
+/** What the registry says about any window opened in the terminal, including a menu the person opened there. */
+export const OPEN_DIALOG = 'dialog open'
+/** The same window when it holds back an exit sent from the panel. */
+export const EXIT_DIALOG = 'exit dialog'
+
 const WAIT_LABELS: Record<string, string> = {
   'permission prompt': 'дозвіл',
   'input needed': 'відповідь',
   'sandbox request': 'дозвіл пісочниці',
   'worker request': 'запит субагента',
   'goal proposal': 'підтвердження мети',
+  [EXIT_DIALOG]: 'підтвердження виходу',
+  [OPEN_DIALOG]: 'відкрите вікно',
 }
 
 export const TERMINAL_WAITS: ReadonlySet<string> = new Set(Object.keys(WAIT_LABELS))

@@ -23,7 +23,7 @@ import { loadAttachments, loadDraft, saveAttachments, saveDraft } from './drafts
 import { isTypingIn } from './focus.ts'
 import { Icon } from './Icon.tsx'
 import type { Attachment, OutboxItem, Row, SessionCommand, SessionView, Snapshot } from './model.ts'
-import { ago, canForceMessage, canUseShell, dropReason, isRunning, STATUS_LABEL } from './model.ts'
+import { ago, canForceMessage, canUseShell, dropReason, isHeldAtExit, isRunning, STATUS_LABEL } from './model.ts'
 import { ModelControls } from './ModelControls.tsx'
 import { CloseDialog, RenameForm, ResumeDialog } from './SessionActions.tsx'
 import { Progress } from './Progress.tsx'
@@ -302,7 +302,9 @@ function OutboxNotes({
     const isPending = item.status === 'queued' || item.status === 'claimed'
     const isFailed = item.status === 'dropped' && !isSuperseded(item, outbox)
 
-    return item.kind !== 'abort' && !item.text.startsWith('/rename ') && (isPending || isFailed)
+    const isShownAsCard = item.text === '/exit' && isPending && isHeldAtExit(session)
+
+    return !isShownAsCard && item.kind !== 'abort' && !item.text.startsWith('/rename ') && (isPending || isFailed)
   })
 
   const retry = (item: OutboxItem) => {
