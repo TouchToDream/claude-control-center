@@ -16,6 +16,7 @@ import {
 import { ButtonsDialog } from './ButtonsDialog.tsx'
 import { QuickButtons } from './QuickButtons.tsx'
 import { composeMessage, previewUrl, restoreAttachments, shortLabel, splitAttachments } from './attachments.ts'
+import { AttachmentChip, attachFiles, hasFiles } from './AttachmentChip.tsx'
 import { AskCard, TerminalWaitCard } from './AskCard.tsx'
 import { DiffDialog } from './DiffDialog.tsx'
 import { loadAttachments, loadDraft, saveAttachments, saveDraft } from './drafts.ts'
@@ -29,6 +30,7 @@ import { Progress } from './Progress.tsx'
 import { shellCommand } from './shell.ts'
 import { browserStore } from './storage.ts'
 import { ChecksPanel } from './ChecksPanel.tsx'
+import { siblingsOf } from './taskGroups.ts'
 import { ToolBlock, ToolGroup } from './ToolBlock.tsx'
 import { buildTranscript } from './transcript.ts'
 import type { TranscriptItem } from './transcript.ts'
@@ -364,34 +366,6 @@ function matchingCommands(draft: string, commands: readonly SessionCommand[]): S
     .slice(0, MENU_LIMIT)
 }
 
-const UPLOAD_LIMIT = 20 * 1024 * 1024
-
-function hasFiles(event: React.DragEvent): boolean {
-  return [...event.dataTransfer.types].includes('Files')
-}
-
-function AttachmentChip({ item, onRemove }: { item: Attachment; onRemove: () => void }) {
-  const extension = item.name.split('.').at(-1)?.toUpperCase() ?? ''
-
-  return (
-    <div className={`attachment ${item.status}`} title={item.error ?? item.name}>
-      {item.isImage && item.url !== null ? (
-        <img className="attachment-thumb" src={item.url} alt="" />
-      ) : (
-        <span className="attachment-type mono">{extension.slice(0, 4)}</span>
-      )}
-      <span className="attachment-label">
-        <span className="ellipsis small">{item.name}</span>
-        {item.status === 'uploading' && <span className="small muted">завантаження…</span>}
-        {item.status === 'failed' && <span className="small text-fail">{item.error}</span>}
-      </span>
-      <button type="button" className="ghost attachment-remove" aria-label={`Прибрати ${item.name}`} onClick={onRemove}>
-        <Icon name="close" />
-      </button>
-    </div>
-  )
-}
-
 type ComposerProps = {
   session: SessionView
   draft: string
@@ -432,37 +406,7 @@ function Composer({ session, draft, onDraft, attachments, onAttachments, focusRe
     textarea.setSelectionRange(textarea.value.length, textarea.value.length)
   }, [focusRequest])
 
-  const change = (key: string, update: Partial<Attachment>) =>
-    onAttachments(current => current.map(item => (item.key === key ? { ...item, ...update } : item)))
-
-  const addFiles = (files: readonly File[]) => {
-    for (const file of files) {
-      const key = crypto.randomUUID()
-      const name = file.name === '' ? 'знімок.png' : file.name
-      const isTooLarge = file.size > UPLOAD_LIMIT
-
-      onAttachments(current => [
-        ...current,
-        {
-          key,
-          name,
-          status: isTooLarge ? 'failed' : 'uploading',
-          path: null,
-          url: null,
-          isImage: file.type.startsWith('image/'),
-          error: isTooLarge ? 'більше 20 МБ' : null,
-        },
-      ])
-
-      if (!isTooLarge) {
-        uploadFile(session.id, file)
-          .then(upload => change(key, { status: 'ready', name: upload.name, path: upload.path, url: upload.url, isImage: upload.isImage }))
-          .catch((failure: Error) =>
-            change(key, { status: 'failed', error: failure.message === 'too_large' ? 'більше 20 МБ' : 'не завантажився' }),
-          )
-      }
-    }
-  }
+  const addFiles = (files: readonly File[]) => attachFiles(files, onAttachments, file => uploadFile(session.id, file))
 
   const submit = () => {
     if (!canSend) {
@@ -767,6 +711,7 @@ export function SessionScreen({ session, snapshot, rows, outbox, clock, onRows, 
 
   useEffect(() => saveDraft(browserStore(), session.id, draft), [session.id, draft])
   useEffect(() => saveAttachments(browserStore(), session.id, attachments), [session.id, attachments])
+  const siblings = siblingsOf(snapshot.taskGroups ?? [], snapshot.sessions, session.id)
   const isOffline = session.status === 'offline'
   const canResume = session.endedAt !== null
   const wakesOnMessage = canResume && session.isBackground
@@ -789,6 +734,16 @@ export function SessionScreen({ session, snapshot, rows, outbox, clock, onRows, 
           <div className="session-meta mono small muted ellipsis" title={`${session.repoName} · ${session.branch ?? 'без гілки'}`}>
             {session.repoName} · {session.branch ?? 'без гілки'}
           </div>
+          {siblings.length > 0 && (
+            <div className="session-siblings small">
+              <span className="muted">Разом із:</span>
+              {siblings.map(sibling => (
+                <a key={sibling.id} href={`#${sibling.id}`}>
+                  {sibling.name} ›
+                </a>
+              ))}
+            </div>
+          )}
           {!isOffline && (
             <div className="session-controls">
               <ModelControls session={session} />

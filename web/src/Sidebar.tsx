@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { telegramAction } from './api.ts'
+import { isInApp } from './appBridge.ts'
 import { loadCollapsed, toggleCollapsed } from './collapsed.ts'
 import { Icon } from './Icon.tsx'
 import { ago, isLive, isRunning, repoKey, STATUS_LABEL } from './model.ts'
@@ -212,10 +213,11 @@ type Props = {
   selected: string | null
   clock: number
   onOpen: (id: string) => void
-  onNewSession: (cwd: string) => void
+  onNewTask: (project: string | null) => void
+  isNewTaskOpen: boolean
 }
 
-export function Sidebar({ snapshot, selected, clock, onOpen, onNewSession }: Props) {
+export function Sidebar({ snapshot, selected, clock, onOpen, onNewTask, isNewTaskOpen }: Props) {
   const [showClosed, setShowClosed] = useState(false)
   const [collapsed, setCollapsed] = useState(() => loadCollapsed(browserStore()))
   const allGroups = groupByRepo(snapshot.sessions)
@@ -225,6 +227,15 @@ export function Sidebar({ snapshot, selected, clock, onOpen, onNewSession }: Pro
 
   return (
     <nav className="sidebar" aria-label="Репозиторії та сесії">
+      <button
+        type="button"
+        className={`action new-task ${isNewTaskOpen ? 'selected' : ''}`}
+        title={isInApp() ? 'Нова задача (⌘N)' : 'Нова задача'}
+        onClick={() => onNewTask(null)}
+      >
+        <Icon name="plus" />
+        Нова задача
+      </button>
       <div className="sidebar-list">
         {groups.map(group => {
           const isCollapsed = collapsed.includes(group.key)
@@ -265,9 +276,9 @@ export function Sidebar({ snapshot, selected, clock, onOpen, onNewSession }: Pro
               <button
                 type="button"
                 className="ghost add"
-                aria-label={`Нова сесія в ${group.name}`}
-                title="Нова сесія"
-                onClick={() => onNewSession(group.key)}
+                aria-label={`Нова задача в ${group.name}`}
+                title={`Нова задача в ${group.name}`}
+                onClick={() => onNewTask(group.key)}
               >
                 <Icon name="plus" />
               </button>

@@ -2,7 +2,7 @@ import AppKit
 import ControlCenterCore
 
 struct StatusMenuState {
-    var hotKey: HotKeyCombo?
+    var hotKeys: [HotKeyAction: HotKeyCombo] = [:]
     var unread: [AlertItem] = []
     var isReachable = true
     var launchAtLogin = false
@@ -11,6 +11,7 @@ struct StatusMenuState {
 
 struct StatusMenuActions {
     var openPanel: () -> Void
+    var openNewTask: () -> Void
     var openAlert: (AlertItem) -> Void
     var startService: () -> Void
     var openSettings: () -> Void
@@ -53,14 +54,17 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         render()
     }
 
+    private func hint(_ action: HotKeyAction) -> String {
+        state.hotKeys[action].map { " (\($0.display))" } ?? ""
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         actions.refresh()
         menu.removeAllItems()
         handlers = [:]
 
-        let hotKey = state.hotKey.map { " (\($0.display))" } ?? ""
-
-        add(to: menu, "Відкрити панель\(hotKey)", actions.openPanel)
+        add(to: menu, "Відкрити панель\(hint(.panel))", actions.openPanel)
+        add(to: menu, "Нова задача\(hint(.newTask))", actions.openNewTask)
 
         let alerts = menuAlerts(state.unread)
 

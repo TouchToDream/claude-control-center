@@ -48,6 +48,20 @@ test('failed tests stay fail after the turn', () => {
   assert.equal(computeStatus(session({ tests }), [], NOW, RULES), 'fail')
 })
 
+test('failed tests are history once a later turn has started', () => {
+  const tests = { ...running, startedAt: NOW - 5000, endedAt: NOW - 3000, failed: true }
+
+  assert.equal(computeStatus(session({ tests, lastTurnStartAt: NOW - 9000 }), [], NOW, RULES), 'fail')
+  assert.equal(computeStatus(session({ tests, lastTurnStartAt: NOW - 4000 }), [], NOW, RULES), 'fail')
+  assert.equal(computeStatus(session({ tests, lastTurnStartAt: NOW - 2000 }), [], NOW, RULES), 'chat')
+})
+
+test('dismissed tests are not fail', () => {
+  const tests = { ...running, endedAt: NOW, failed: true, isDismissed: true }
+
+  assert.equal(computeStatus(session({ tests }), [], NOW, RULES), 'chat')
+})
+
 test('a turn that ended with an error is fail', () => {
   assert.equal(computeStatus(session({ turnError: true }), [], NOW, RULES), 'fail')
 })

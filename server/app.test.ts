@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -31,6 +31,8 @@ let port: number
 let registryEntries: RegistryEntry[] = []
 const resumed: string[][] = []
 const stopped: string[][] = []
+const started: string[][] = []
+const dispatched: string[] = []
 const pinned: [string, boolean][] = []
 const telegramSent: string[] = []
 const opened: unknown[][] = []
@@ -45,7 +47,17 @@ before(async () => {
 
       return true
     },
-    start: async () => ({ id: 'abcd1234', output: 'backgrounded', error: null }),
+    start: async (cwd, prompt, _modDir, name) => {
+      started.push([cwd, name, prompt])
+
+      return name === 'broken' ? { id: null, output: '', error: 'spawn failed' } : { id: 'abcd1234', output: 'backgrounded', error: null }
+    },
+    projects: () => ['/work/repo'],
+    askDispatcher: async (_system, prompt) => {
+      dispatched.push(prompt)
+
+      return { summary: 'Чому', question: null, options: [], sessions: [{ project: 'repo', name: 'Логін', skills: [], task: 'fix' }] }
+    },
     resume: async (cwd, sessionId) => {
       resumed.push([cwd, sessionId])
 
@@ -827,13 +839,99 @@ test('there is no help route any more', async () => {
   assert.equal(response.status, 404)
 })
 
-test('a background session starts only in a known folder', async () => {
-  const response = await panel('/api/panel/background-sessions', {
-    method: 'POST',
-    body: JSON.stringify({ cwd: '/etc', prompt: 'hello' }),
-  })
+const TASK_ID = '11111111-1111-4111-8111-111111111111'
 
-  assert.equal(response.status, 422)
+const startTask = (sessions: object[], rest: object = {}) =>
+  panel('/api/panel/tasks', { method: 'POST', body: JSON.stringify({ taskId: TASK_ID, sessions, attachments: [], ...rest }) })
+
+test('a task starts only in a known project with files uploaded for it', async () => {
+  const card = { project: '/work/repo', name: 'a', skills: [], task: 'fix' }
+  const refused = [
+    startTask([{ ...card, project: '/etc' }]),
+    startTask([{ ...card, task: ' ' }]),
+    startTask([{ ...card, skills: ['a b'] }]),
+    startTask([card], { attachments: ['/etc/passwd'] }),
+    startTask([card], { taskId: 'x' }),
+    startTask([]),
+  ]
+
+  for (const response of await Promise.all(refused)) {
+    assert.equal(response.status, 422)
+  }
+
+  assert.equal(started.length, 0)
+})
+
+test('sessions of one task start with names, know each other and stay linked', async () => {
+  const uploaded = await panel('/api/panel/task-uploads', { method: 'POST', body: 'x', headers: { 'x-file-name': 'a.txt' } })
+  const { upload } = (await uploaded.json()) as { upload: { path: string } }
+  const good = { project: '/work/repo', name: '--Логін', skills: ['php'], task: 'fix api' }
+  const broken = { project: '/work/repo', name: 'broken', skills: [], task: 'fix app' }
+  const response = await startTask([good, broken], { attachments: [upload.path] })
+  const { results } = (await response.json()) as { results: object[] }
+
+  assert.deepEqual(results, [{ id: 'abcd1234', error: null }, { id: null, error: 'spawn failed' }])
+  assert.deepEqual(started[0]?.slice(0, 2), ['/work/repo', 'Логін'])
+  assert.match(started[0]?.[2] ?? '', /fix api[\s\S]*php[\s\S]*«broken»[\s\S]*fix app[\s\S]*a\.txt\]$/)
+
+  await startTask([{ ...broken, name: 'App' }], { siblings: [good] })
+
+  const { taskGroups } = (await (await panel('/api/panel/state')).json()) as { taskGroups: { id: string; sessions: { name: string }[] }[] }
+
+  assert.deepEqual(taskGroups.find(group => group.id === TASK_ID)?.sessions.map(session => session.name), ['Логін', 'App'])
+})
+
+test('the dispatcher sees visible projects and answers with a plan', async () => {
+  const ask = (body: object) => panel('/api/panel/dispatch', { method: 'POST', body: JSON.stringify(body) })
+  const settingsOf = (isHidden: boolean) =>
+    panel('/api/panel/dispatcher', {
+      method: 'POST',
+      body: JSON.stringify({ projects: { '/work/repo': { isHidden, description: 'Shop' } }, prefixes: [{ prefix: 'abc', path: '/work/repo' }] }),
+    })
+
+  await settingsOf(false)
+
+  const plan = (await (await ask({ text: 'fix ABC-5' })).json()) as { kind: string; sessions: { name: string }[] }
+
+  assert.deepEqual([plan.kind, plan.sessions[0]?.name], ['plan', 'ABC-5'])
+  assert.match(dispatched.at(-1) ?? '', /fix ABC-5/)
+  assert.equal((await ask({ text: ' ' })).status, 422)
+
+  const { projects } = (await (await settingsOf(true)).json()) as { projects: { description: string; isHidden: boolean }[] }
+
+  assert.deepEqual(projects.map(project => [project.description, project.isHidden]), [['Shop', true]])
+  assert.equal((await ask({ text: 'fix' })).status, 422)
+  assert.equal((await ask({ text: 'fix', project: '/work/repo' })).status, 200)
+  assert.equal((await panel('/api/panel/dispatcher', { method: 'POST', body: '{}' })).status, 422)
+})
+
+test('a project added by hand joins the catalog and stays there', async () => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'ccc-added-')))
+  const lookup = (path: unknown) => panel('/api/panel/projects', { method: 'POST', body: JSON.stringify({ path }) })
+  const save = (body: object) => panel('/api/panel/dispatcher', { method: 'POST', body: JSON.stringify({ projects: {}, prefixes: [], ...body }) })
+  const paths = async () => {
+    const { projects } = (await (await panel('/api/panel/projects')).json()) as { projects: { path: string; isAdded: boolean }[] }
+
+    return projects.map(project => [project.path, project.isAdded])
+  }
+
+  const { project } = (await (await lookup(`${folder}/`)).json()) as { project: { path: string; isHidden: boolean; isAdded: boolean } }
+
+  assert.deepEqual([project.path, project.isHidden, project.isAdded], [folder, false, true])
+  assert.equal((await lookup('/nowhere/at/all')).status, 422)
+  assert.equal((await lookup(undefined)).status, 422)
+  assert.deepEqual(await paths(), [['/work/repo', false]])
+
+  await save({ added: [folder, '/nowhere/at/all'] })
+  assert.deepEqual(await paths(), [['/work/repo', false], [folder, true]])
+
+  await save({})
+  assert.deepEqual(await paths(), [['/work/repo', false], [folder, true]])
+
+  assert.equal((await startTask([{ project: folder, name: 'a', skills: [], task: 'fix' }])).status, 200)
+
+  await save({ added: [] })
+  assert.deepEqual(await paths(), [['/work/repo', false]])
 })
 
 type AlertMessage = { type: string; alert?: { id: string; sessionId: string | null; event: string } }
@@ -1086,6 +1184,28 @@ test('custom buttons are stored once for every panel and come with the state', a
   assert.deepEqual(state.buttons, buttons)
 })
 
+test('a finished check can be dismissed until the next run', async () => {
+  const at = Date.now()
+  const start = (id: string, offset: number) => ({ t: 'tool_start', at: at + offset, id, tool: 'Bash', summary: 'npm test' })
+  const dismiss = (id: string) => panel(`/api/panel/checks/${id}/dismiss`, { method: 'POST', body: '{}' })
+
+  await events('gone', [{ t: 'hello', at, cwd: '/work/gone', repoRoot: '/work/gone', model: 'm', surfaces: ['terminal'] }, start('g1', 1)])
+  assert.equal((await dismiss('g1')).status, 409)
+
+  await events('gone', [{ t: 'tool_end', at: at + 2, id: 'g1', tool: 'Bash', summary: 'npm test', isError: true }])
+  assert.equal(store.sessions.get('gone')?.cycle.tests, 'failed')
+  assert.equal((await checksOf('/work/gone')).length, 1)
+
+  assert.equal((await dismiss('g1')).status, 200)
+  assert.equal((await checksOf('/work/gone')).length, 0)
+  assert.equal(store.sessions.get('gone')?.tests?.isDismissed, true)
+  assert.equal(store.sessions.get('gone')?.cycle.tests, null)
+  assert.equal((await dismiss('unknown')).status, 409)
+
+  await events('gone', [start('g2', 3)])
+  assert.deepEqual((await checksOf('/work/gone')).map(check => check.id), ['g2'])
+})
+
 test('a check started in the background runs until its output shows the result', async () => {
   const log = join(mkdtempSync(join(tmpdir(), 'ccc-bg-')), 'suite.log')
   const at = Date.now()
@@ -1211,7 +1331,7 @@ test('the registry shows a wait the panel cannot answer', async () => {
 
 test('sessions started from the panel are pinned until they are closed there', async () => {
   await hello('pin-me')
-  await panel('/api/panel/background-sessions', { method: 'POST', body: JSON.stringify({ cwd: '/work/repo', prompt: 'hi' }) })
+  await startTask([{ project: '/work/repo', name: 'pin', skills: [], task: 'hi' }])
   assert.deepEqual(pinned.at(-1), ['abcd1234', true])
 
   registryEntries = [{ ...registryEntry(process.pid, 'pin-me', 'idle'), kind: 'bg' }]

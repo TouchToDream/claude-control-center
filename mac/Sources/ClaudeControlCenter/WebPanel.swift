@@ -63,6 +63,10 @@ final class WebPanel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
         call("window.cccApp?.show(\(jsonLiteral(sessionId)), \(onlyIfNoDraft))")
     }
 
+    func newTask() {
+        call("window.cccApp?.newTask()")
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], body["type"] as? String == "ready" else {
             return

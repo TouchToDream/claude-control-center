@@ -31,7 +31,7 @@ export function computeStatus(
     return 'work'
   }
 
-  if (session.turnError || session.tests?.failed === true) {
+  if (session.turnError || hasFreshFailure(session)) {
     return 'fail'
   }
 
@@ -44,6 +44,10 @@ export function computeStatus(
   const recent = session.recentWork.slice(-CHAT_WINDOW)
 
   return recent.some(Boolean) ? 'waiting' : 'chat'
+}
+
+function hasFreshFailure({ tests, lastTurnStartAt }: SessionState): boolean {
+  return tests?.failed === true && tests.isDismissed !== true && (tests.endedAt ?? 0) >= (lastTurnStartAt ?? 0)
 }
 
 export function computeStage(session: SessionState, status: Status): Stage {

@@ -422,10 +422,16 @@ export class Store {
         }
       }
 
-      this.latestChecksCache = [...latest.values()]
+      this.latestChecksCache = [...latest.values()].filter(run => run.isDismissed !== true)
     }
 
     return this.latestChecksCache
+  }
+
+  testRun(id: string): TestRun | null {
+    const [row] = this.all<{ state: string }>(`SELECT state FROM test_runs WHERE id = ?`, id)
+
+    return row === undefined ? null : (JSON.parse(row.state) as TestRun)
   }
 
   testRuns(limit: number): TestRun[] {

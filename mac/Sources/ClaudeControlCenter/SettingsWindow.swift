@@ -3,13 +3,13 @@ import ControlCenterCore
 import SwiftUI
 
 final class SettingsModel: ObservableObject {
-    @Published var hotKey: HotKeyCombo?
-    @Published var isRecording = false
+    @Published var hotKeyCombos: [HotKeyAction: HotKeyCombo]
+    @Published var recording: HotKeyAction?
     @Published var error: String?
     @Published var launchAtLogin: Bool
     @Published var notificationsBlocked = false
 
-    var onHotKeyChange: ((HotKeyCombo) -> Void)?
+    var onHotKeyChange: (() -> Void)?
     weak var window: NSWindow?
 
     private let hotKeys: HotKeyCenter
@@ -19,13 +19,14 @@ final class SettingsModel: ObservableObject {
     init(hotKeys: HotKeyCenter, alerts: AlertCenter) {
         self.hotKeys = hotKeys
         self.alerts = alerts
-        hotKey = Preferences.hotKey
+        hotKeyCombos = hotKeys.current
         launchAtLogin = LoginItem.isEnabled
     }
 
-    func startRecording() {
+    func startRecording(_ action: HotKeyAction) {
+        stopRecording()
         error = nil
-        isRecording = true
+        recording = action
         hotKeys.suspend()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === self.window else {
@@ -39,7 +40,7 @@ final class SettingsModel: ObservableObject {
     }
 
     func stopRecording() {
-        guard isRecording else {
+        guard recording != nil else {
             return
         }
 
@@ -48,8 +49,13 @@ final class SettingsModel: ObservableObject {
         }
 
         monitor = nil
-        isRecording = false
+        recording = nil
         hotKeys.resume()
+    }
+
+    func clear(_ action: HotKeyAction) {
+        error = nil
+        assign(nil, to: action)
     }
 
     func setLaunchAtLogin(_ isOn: Bool) {
@@ -72,7 +78,23 @@ final class SettingsModel: ObservableObject {
         alerts.postTest()
     }
 
+    private func assign(_ combo: HotKeyCombo?, to action: HotKeyAction) {
+        guard hotKeys.register(combo, for: action) else {
+            error = "Це поєднання вже зайняте"
+
+            return
+        }
+
+        hotKeyCombos = hotKeys.current
+        Preferences.setHotKey(combo, for: action)
+        onHotKeyChange?()
+    }
+
     private func capture(_ event: NSEvent) {
+        guard let action = recording else {
+            return
+        }
+
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
 
         if event.keyCode == 53, flags.isEmpty {
@@ -95,15 +117,14 @@ final class SettingsModel: ObservableObject {
             return
         }
 
-        stopRecording()
+        guard otherAction(using: combo, in: hotKeys.current, except: action) == nil else {
+            error = "Це поєднання вже задане для іншої дії"
 
-        if hotKeys.register(combo) {
-            hotKey = combo
-            Preferences.hotKey = combo
-            onHotKeyChange?(combo)
-        } else {
-            error = "Це поєднання вже зайняте"
+            return
         }
+
+        stopRecording()
+        assign(combo, to: action)
     }
 
     private func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {
@@ -121,33 +142,48 @@ final class SettingsModel: ObservableObject {
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
 
+    private func hotKeyRow(_ title: String, _ action: HotKeyAction) -> some View {
+        let isRecording = model.recording == action
+        let combo = model.hotKeyCombos[action]
+
+        return LabeledContent(title) {
+            HStack {
+                Text(isRecording ? "Натисни поєднання…" : (combo?.display ?? "не задано"))
+                    .monospaced()
+
+                if action == .newTask, combo != nil, !isRecording {
+                    Button("Прибрати") {
+                        model.clear(action)
+                    }
+                }
+
+                Button(isRecording ? "Скасувати" : "Змінити") {
+                    if isRecording {
+                        model.stopRecording()
+                    } else {
+                        model.startRecording(action)
+                    }
+                }
+            }
+        }
+    }
+
     var body: some View {
         Form {
             Section {
-                LabeledContent("Гаряча клавіша") {
-                    HStack {
-                        Text(model.isRecording ? "Натисни поєднання…" : (model.hotKey?.display ?? "не задано"))
-                            .monospaced()
-                        Button(model.isRecording ? "Скасувати" : "Змінити") {
-                            if model.isRecording {
-                                model.stopRecording()
-                            } else {
-                                model.startRecording()
-                            }
-                        }
-                    }
-                }
+                hotKeyRow("Показати або сховати панель", .panel)
+                hotKeyRow("Нова задача", .newTask)
 
                 if let error = model.error {
                     Text(error).foregroundStyle(.red)
                 }
 
-                if model.hotKey?.swallowsTyping == true, !model.isRecording {
-                    Text("Поки задана ця клавіша, її символ не друкується в жодній програмі.")
+                if model.recording == nil, model.hotKeyCombos.values.contains(where: \.swallowsTyping) {
+                    Text("Символ клавіші без ⌘, ⌃ чи ⌥ не друкується в жодній програмі.")
                         .foregroundStyle(.orange)
                 }
 
-                Text("Клавіша показує й ховає панель над будь-якою програмою.")
+                Text("Клавіші діють у будь-якій програмі. У самій панелі нову задачу відкриває ще й ⌘N.")
                     .foregroundStyle(.secondary)
             }
 
@@ -170,7 +206,7 @@ struct SettingsView: View {
                     model.sendTest()
                 }
 
-                Text("Про які події сповіщати, налаштовується в панелі: кнопка налаштувань сповіщень у шапці.")
+                Text("Про які події сповіщати, налаштовується в панелі: кнопка «Сповіщення» у шапці.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -180,7 +216,7 @@ struct SettingsView: View {
 }
 
 final class SettingsWindowController: NSObject, NSWindowDelegate {
-    static let size = CGSize(width: 480, height: 380)
+    static let size = CGSize(width: 520, height: 430)
 
     let model: SettingsModel
 

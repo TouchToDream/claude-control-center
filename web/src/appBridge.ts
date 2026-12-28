@@ -1,6 +1,7 @@
 type BridgeHandlers = {
   onShow(sessionId: string | null, onlyIfNoDraft: boolean): void
   onShown(isShown: boolean): void
+  onNewTask(): void
 }
 
 type AppWindow = Window & {
@@ -8,6 +9,7 @@ type AppWindow = Window & {
   cccApp?: {
     show(sessionId: string | null, onlyIfNoDraft: boolean): void
     setShown(isShown: boolean): void
+    newTask(): void
   }
 }
 
@@ -26,6 +28,7 @@ export function installAppBridge(handlers: BridgeHandlers): () => void {
   target.cccApp = {
     show: (sessionId, onlyIfNoDraft) => handlers.onShow(sessionId, onlyIfNoDraft === true),
     setShown: isShown => handlers.onShown(isShown === true),
+    newTask: () => handlers.onNewTask(),
   }
   channel.postMessage({ type: 'ready' })
 

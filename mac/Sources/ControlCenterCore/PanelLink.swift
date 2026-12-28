@@ -2,6 +2,7 @@ import Foundation
 
 public enum PanelLink: Equatable, Sendable {
     case open
+    case newTask
     case session(String)
 
     public static func parse(_ url: URL) -> PanelLink? {
@@ -14,6 +15,8 @@ public enum PanelLink: Equatable, Sendable {
         switch url.host {
         case "open":
             return .open
+        case "new":
+            return .newTask
         case "session":
             return parts.first.map(PanelLink.session)
         default:

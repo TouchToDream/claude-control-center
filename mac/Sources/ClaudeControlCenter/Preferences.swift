@@ -5,9 +5,12 @@ import ServiceManagement
 enum Preferences {
     private static let defaults = UserDefaults.standard
 
-    static var hotKey: HotKeyCombo? {
-        get { decode("hotKey") }
-        set { encode(newValue, forKey: "hotKey") }
+    static func hotKey(for action: HotKeyAction) -> HotKeyCombo? {
+        decode(key(for: action))
+    }
+
+    static func setHotKey(_ combo: HotKeyCombo?, for action: HotKeyAction) {
+        encode(combo, forKey: key(for: action))
     }
 
     static var layout: WindowLayout {
@@ -18,6 +21,13 @@ enum Preferences {
     static var didSetUpLoginItem: Bool {
         get { defaults.bool(forKey: "didSetUpLoginItem") }
         set { defaults.set(newValue, forKey: "didSetUpLoginItem") }
+    }
+
+    private static func key(for action: HotKeyAction) -> String {
+        switch action {
+        case .panel: "hotKey"
+        case .newTask: "newTaskHotKey"
+        }
     }
 
     private static func decode<Value: Decodable>(_ key: String) -> Value? {

@@ -667,6 +667,26 @@ export function finishRun(store: Store, session: SessionState, slot: 'tests' | '
   store.touch(session)
 }
 
+export function dismissRun(store: Store, id: string): boolean {
+  const run = store.testRun(id)
+
+  if (run === null || run.endedAt === null) {
+    return false
+  }
+
+  const session = store.sessions.get(run.sessionId)
+
+  store.saveTestRun({ ...run, isDismissed: true })
+
+  if (session?.tests?.id === id) {
+    session.tests = { ...session.tests, isDismissed: true }
+    session.cycle.tests = session.cycle.tests === 'failed' ? null : session.cycle.tests
+    store.touch(session)
+  }
+
+  return true
+}
+
 function describeTool(tool: string, summary: string): string {
   const short = clip(redact(summary), 120)
 

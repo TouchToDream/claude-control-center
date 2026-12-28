@@ -1,3 +1,4 @@
+import type { Catalog, CatalogProject, Dispatch, DispatcherSettings, DispatchRequest, PlannedSession } from './model.ts'
 import type { MacAlertsView, MacEvent, OutboxItem, QuickButton, UploadView, Row, SessionCommand, Snapshot, TelegramView, TimelineEntry } from './model.ts'
 
 export type ServerMessage =
@@ -91,13 +92,46 @@ export function answerAsk(id: string, answer: unknown): Promise<Response> {
   return post(`/api/panel/asks/${id}/answer`, answer)
 }
 
-export async function startBackground(
-  cwd: string,
-  prompt: string,
-): Promise<{ id: string | null; output: string; error: string | null }> {
-  const response = await post('/api/panel/background-sessions', { cwd, prompt })
+export async function loadCatalog(project: string | null): Promise<Catalog> {
+  const query = project === null ? '' : `?project=${encodeURIComponent(project)}`
+  const response = await fetch(`/api/panel/projects${query}`)
+
+  if (!response.ok) {
+    throw new Error('unknown')
+  }
 
   return response.json()
+}
+
+export function dismissCheck(id: string): Promise<Response> {
+  return post(`/api/panel/checks/${encodeURIComponent(id)}/dismiss`, {})
+}
+
+export async function findProject(path: string): Promise<CatalogProject> {
+  const { project } = (await (await post('/api/panel/projects', { path })).json()) as { project: CatalogProject }
+
+  return project
+}
+
+export async function saveDispatcher(settings: DispatcherSettings): Promise<Catalog> {
+  return (await post('/api/panel/dispatcher', settings)).json()
+}
+
+export async function askDispatcher(request: DispatchRequest): Promise<Dispatch> {
+  return (await post('/api/panel/dispatch', request)).json()
+}
+
+export async function startTasks(request: {
+  taskId: string
+  sessions: readonly PlannedSession[]
+  siblings: readonly PlannedSession[]
+  attachments: readonly string[]
+}): Promise<{ id: string | null; error: string | null }[]> {
+  const response = (await (await post('/api/panel/tasks', request)).json()) as {
+    results: { id: string | null; error: string | null }[]
+  }
+
+  return response.results
 }
 
 export async function resumeSession(
@@ -121,8 +155,16 @@ export async function saveButtons(buttons: readonly QuickButton[]): Promise<Quic
   return ((await (await post('/api/panel/buttons', { buttons })).json()) as { buttons: QuickButton[] }).buttons
 }
 
-export async function uploadFile(sessionId: string, file: File): Promise<UploadView> {
-  const response = await fetch(`/api/panel/sessions/${encodeURIComponent(sessionId)}/uploads`, {
+export function uploadFile(sessionId: string, file: File): Promise<UploadView> {
+  return upload(`/api/panel/sessions/${encodeURIComponent(sessionId)}/uploads`, file)
+}
+
+export function uploadTaskFile(file: File): Promise<UploadView> {
+  return upload('/api/panel/task-uploads', file)
+}
+
+async function upload(path: string, file: File): Promise<UploadView> {
+  const response = await fetch(path, {
     method: 'POST',
     headers: {
       'content-type': file.type === '' ? 'application/octet-stream' : file.type,

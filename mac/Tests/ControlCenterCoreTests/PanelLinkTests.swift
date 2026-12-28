@@ -5,6 +5,7 @@ import Testing
 struct PanelLinkTests {
     @Test func openLink() {
         #expect(PanelLink.parse(URL(string: "ccc://open")!) == .open)
+        #expect(PanelLink.parse(URL(string: "ccc://new")!) == .newTask)
     }
 
     @Test func sessionLink() {

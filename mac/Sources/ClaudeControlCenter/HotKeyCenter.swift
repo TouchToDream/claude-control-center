@@ -5,26 +5,37 @@ import Foundation
 final class HotKeyCenter {
     private static let modifierMask: UInt32 = HotKeyCombo.command | HotKeyCombo.shift | HotKeyCombo.option | HotKeyCombo.control
 
-    private let onPress: () -> Void
-    private var reference: EventHotKeyRef?
+    private let onPress: (HotKeyAction) -> Void
+    private var references: [HotKeyAction: EventHotKeyRef] = [:]
     private var handler: EventHandlerRef?
-    private(set) var current: HotKeyCombo?
+    private(set) var current: [HotKeyAction: HotKeyCombo] = [:]
 
-    init(onPress: @escaping () -> Void) {
+    init(onPress: @escaping (HotKeyAction) -> Void) {
         self.onPress = onPress
 
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let context = Unmanaged.passUnretained(self).toOpaque()
 
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
-            guard let context else {
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            var identifier = EventHotKeyID()
+            let status = GetEventParameter(
+                event,
+                EventParamName(kEventParamDirectObject),
+                EventParamType(typeEventHotKeyID),
+                nil,
+                MemoryLayout<EventHotKeyID>.size,
+                nil,
+                &identifier
+            )
+
+            guard let context, status == noErr, let action = HotKeyAction(rawValue: identifier.id) else {
                 return noErr
             }
 
             let center = Unmanaged<HotKeyCenter>.fromOpaque(context).takeUnretainedValue()
 
             DispatchQueue.main.async {
-                center.onPress()
+                center.onPress(action)
             }
 
             return noErr
@@ -32,37 +43,37 @@ final class HotKeyCenter {
     }
 
     @discardableResult
-    func register(_ combo: HotKeyCombo?) -> Bool {
-        let previous = current
+    func register(_ combo: HotKeyCombo?, for action: HotKeyAction) -> Bool {
+        let previous = current[action]
 
-        unregisterReference()
+        unregisterReference(action)
 
         guard let combo else {
-            current = nil
+            current[action] = nil
 
             return true
         }
 
-        if registerReference(combo) {
-            current = combo
+        if registerReference(combo, for: action) {
+            current[action] = combo
 
             return true
         }
 
         if let previous {
-            registerReference(previous)
+            registerReference(previous, for: action)
         }
 
         return false
     }
 
     func suspend() {
-        unregisterReference()
+        HotKeyAction.allCases.forEach(unregisterReference)
     }
 
     func resume() {
-        if let current, reference == nil {
-            registerReference(current)
+        for (action, combo) in current where references[action] == nil {
+            registerReference(combo, for: action)
         }
     }
 
@@ -83,25 +94,23 @@ final class HotKeyCenter {
     }
 
     @discardableResult
-    private func registerReference(_ combo: HotKeyCombo) -> Bool {
+    private func registerReference(_ combo: HotKeyCombo, for action: HotKeyAction) -> Bool {
         var created: EventHotKeyRef?
-        let identifier = EventHotKeyID(signature: OSType(0x4343_4343), id: 1)
+        let identifier = EventHotKeyID(signature: OSType(0x4343_4343), id: action.rawValue)
         let status = RegisterEventHotKey(combo.keyCode, combo.modifiers, identifier, GetApplicationEventTarget(), 0, &created)
 
         guard status == noErr, let created else {
             return false
         }
 
-        reference = created
+        references[action] = created
 
         return true
     }
 
-    private func unregisterReference() {
-        if let reference {
+    private func unregisterReference(_ action: HotKeyAction) {
+        if let reference = references.removeValue(forKey: action) {
             UnregisterEventHotKey(reference)
         }
-
-        reference = nil
     }
 }

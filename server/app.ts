@@ -2,7 +2,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
-import { extname, join, normalize, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
 import { resumeBackgroundSession, startBackgroundSession, stopBackgroundSession } from './background.ts'
 import type { BackgroundResult } from './background.ts'
@@ -10,9 +10,22 @@ import { MAC_EVENTS, MacAlerts } from './alerts.ts'
 import type { Alert, MacEvent, Viewing } from './alerts.ts'
 import { parseButtons } from './buttons.ts'
 import type { QuickButton } from './buttons.ts'
+import {
+  askClaude,
+  describeProject,
+  dispatch,
+  EMPTY_SETTINGS,
+  firstPrompt,
+  NAME_LIMIT as TASK_NAME_LIMIT,
+  parseSettings,
+  SESSION_LIMIT,
+  TASK_LIMIT,
+} from './dispatcher.ts'
+import type { Ask as AskDispatcher, CatalogProject, DispatcherSettings, PlannedSession } from './dispatcher.ts'
+import { findProjects, readProject, resolveProject } from './projects.ts'
 import { absolutePath, isSafePath, openInIde, readDiff } from './changes.ts'
 import { checkVerdict, commandPatterns, describeCheck, parseCheckProgress, toolName } from './checks.ts'
-import { applyCheckProgress, applyEvents, applyTestProgress, finishRun } from './ingest.ts'
+import { applyCheckProgress, applyEvents, applyTestProgress, dismissRun, finishRun } from './ingest.ts'
 import { TERMINAL_WAITS } from './events.ts'
 import { Notifier, NOTIFY_EVENTS } from './notifier.ts'
 import type { NotifyEvent } from './notifier.ts'
@@ -54,6 +67,8 @@ const EXIT_COMMAND = '/exit'
 const MODEL_CHOICES: readonly (string | null)[] = [null, 'fable', 'opus', 'sonnet', 'haiku']
 const EFFORT_CHOICES: readonly (string | null)[] = [null, 'low', 'medium', 'high', 'xhigh', 'max']
 const TICK_MS = 1000
+const ANSWER_LIMIT = 5
+const NEW_TASK_FOLDER = 'new-task'
 const CLIENT_BACKLOG_LIMIT = 8 * 1024 * 1024
 const PERMISSION_GRACE_MS = 3000
 const DONE_MINUTES_LIMIT = 240
@@ -81,6 +96,30 @@ const CSP = [
 
 type Waiter = (ask: Ask) => void
 
+type TaskGroup = { id: string; at: number; sessions: { id: string; name: string }[] }
+
+function parsePlanned(input: unknown): PlannedSession[] | null {
+  if (!Array.isArray(input) || input.length > SESSION_LIMIT) {
+    return null
+  }
+
+  const sessions = input.map(item => ({
+    project: String(item?.project ?? ''),
+    name: String(item?.name ?? '').replace(/\s+/g, ' ').trim().replace(/^-+/, ''),
+    skills: (Array.isArray(item?.skills) ? item.skills : []).map(String),
+    task: String(item?.task ?? '').trim(),
+  }))
+  const isValid = sessions.every(
+    session =>
+      session.task !== '' &&
+      session.task.length <= TASK_LIMIT &&
+      session.name.length <= TASK_NAME_LIMIT &&
+      session.skills.every((skill: string) => /^[\p{L}\p{N}:._-]{1,100}$/u.test(skill)),
+  )
+
+  return isValid ? sessions : null
+}
+
 export type AppOptions = {
   store: Store
   settings: Settings
@@ -88,7 +127,9 @@ export type AppOptions = {
   registry?: () => RegistryEntry[]
   resume?: (cwd: string, sessionId: string) => Promise<BackgroundResult>
   stop?: (cwd: string, sessionId: string) => Promise<BackgroundResult>
-  start?: (cwd: string, prompt: string, modDir: string | null) => Promise<BackgroundResult>
+  start?: (cwd: string, prompt: string, modDir: string | null, name: string) => Promise<BackgroundResult>
+  askDispatcher?: AskDispatcher
+  projects?: (roots: readonly string[]) => string[]
   pin: (sessionId: string, isPinned: boolean) => boolean
   clientBacklogLimit?: number
   telegram?: TelegramApi
@@ -112,6 +153,8 @@ export function createApp(options: AppOptions): App {
   const resume = options.resume ?? resumeBackgroundSession
   const stopBackground = options.stop ?? stopBackgroundSession
   const startBackground = options.start ?? startBackgroundSession
+  const askDispatcher = options.askDispatcher ?? askClaude
+  const listProjects = options.projects ?? findProjects
   const { pin } = options
   const clientBacklogLimit = options.clientBacklogLimit ?? CLIENT_BACKLOG_LIMIT
   const resuming = new Set<string>()
@@ -154,6 +197,114 @@ export function createApp(options: AppOptions): App {
     isAppRunning: [...clientInfo.values()].some(info => info.isApp),
   })
 
+  const dispatcherSettings = (): DispatcherSettings => ({
+    ...EMPTY_SETTINGS,
+    ...(JSON.parse(store.meta('dispatcher') ?? '{}') as Partial<DispatcherSettings>),
+  })
+
+  const addedProjects = () => dispatcherSettings().added.filter(path => resolveProject(path) !== null)
+
+  const taskGroups = () => JSON.parse(store.meta('taskGroups') ?? '[]') as TaskGroup[]
+
+  const catalog = (extra: string | null = null): CatalogProject[] => {
+    const stored = dispatcherSettings()
+    const roots = [...store.sessions.values()].map(session => session.repoRoot || session.cwd)
+    const paths = [...new Set([...listProjects(roots), ...addedProjects()])]
+    const isMissing = extra !== null && !paths.includes(extra) && roots.includes(extra) && existsSync(extra)
+
+    return [...paths, ...(isMissing ? [extra] : [])].map(path => describeProject(readProject(path), stored))
+  }
+
+  const rememberTask = (taskId: string, started: readonly TaskGroup['sessions'][number][]) => {
+    const recent = taskGroups().filter(group => group.at > now() - RETENTION_MS)
+    const known = recent.find(group => group.id === taskId)
+    const group = { id: taskId, at: now(), sessions: [...(known?.sessions ?? []), ...started] }
+
+    store.setMeta('taskGroups', JSON.stringify([...recent.filter(other => other.id !== taskId), group]))
+    scheduleBroadcast()
+  }
+
+  const handleDispatch = async (request: IncomingMessage, response: ServerResponse) => {
+    const body = (await readJson(request, PANEL_BODY_LIMIT)) as {
+      text?: unknown
+      project?: unknown
+      attachments?: unknown
+      answers?: unknown
+    }
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    const project = typeof body.project === 'string' ? body.project : null
+    const projects = catalog(project)
+    const offered = projects.filter(item => (project === null ? !item.isHidden : item.path === project))
+
+    if (text === '' || text.length > TASK_LIMIT || offered.length === 0) {
+      return json(response, 422, { error: offered.length === 0 ? 'no_projects' : 'invalid_task' })
+    }
+
+    const answers = (Array.isArray(body.answers) ? body.answers : []).slice(-ANSWER_LIMIT).map(item => ({
+      question: String(item?.question ?? ''),
+      answer: String(item?.answer ?? ''),
+    }))
+    const attachments = Number(body.attachments) || 0
+
+    return json(response, 200, await dispatch({ text, project, attachments, answers }, offered, dispatcherSettings(), askDispatcher))
+  }
+
+  const handleTasks = async (request: IncomingMessage, response: ServerResponse) => {
+    const body = (await readJson(request, PANEL_BODY_LIMIT)) as {
+      taskId?: unknown
+      sessions?: unknown
+      siblings?: unknown
+      attachments?: unknown
+    }
+    const sessions = parsePlanned(body.sessions)
+    const siblings = parsePlanned(body.siblings ?? [])
+    const attachments = Array.isArray(body.attachments) ? body.attachments.map(String) : []
+    const roots = [...store.sessions.values()].flatMap(session => [session.repoRoot, session.cwd])
+    const allowed = new Set([...roots, ...listProjects(roots), ...addedProjects()])
+    const isValid =
+      typeof body.taskId === 'string' &&
+      /^[0-9a-f-]{36}$/.test(body.taskId) &&
+      sessions !== null &&
+      siblings !== null &&
+      sessions.length > 0 &&
+      sessions.every(session => session.project !== '' && allowed.has(session.project)) &&
+      attachments.every(path => uploadPath(uploadsRoot, basename(dirname(path)), basename(path)) === path)
+
+    if (!isValid) {
+      return json(response, 422, { error: 'invalid_session_request' })
+    }
+
+    const all = [...sessions, ...siblings].map(session => ({
+      name: session.name || basename(session.project),
+      projectName: basename(session.project),
+      task: session.task,
+    }))
+    const results = await Promise.all(
+      sessions.map(async (session, index) => {
+        const prompt = firstPrompt(session, all.filter((_, other) => other !== index), attachments)
+        const started = await startBackground(session.project, prompt, settings.modDir, session.name)
+
+        if (started.id !== null) {
+          pin(started.id, true)
+        }
+
+        return {
+          id: started.id,
+          error: started.id === null ? started.error ?? (started.output || 'Claude Code не повернув номер сесії') : null,
+        }
+      }),
+    )
+    const started = results.flatMap((result, index) =>
+      result.id === null ? [] : [{ id: result.id, name: all[index]?.name ?? '' }],
+    )
+
+    if (started.length > 0) {
+      rememberTask(body.taskId as string, started)
+    }
+
+    return json(response, 200, { results })
+  }
+
   const snapshot = () => {
     const at = now()
     const asks = store.pendingAsks()
@@ -170,6 +321,7 @@ export function createApp(options: AppOptions): App {
       buttons: JSON.parse(store.meta('buttons') ?? '[]') as QuickButton[],
       alerts: macAlerts.unread().map(alertView),
       macAlerts: macAlertsView(),
+      taskGroups: taskGroups(),
     }
   }
 
@@ -783,6 +935,13 @@ export function createApp(options: AppOptions): App {
     }
   }
 
+  const handleUpload = async (request: IncomingMessage, response: ServerResponse, folder: string) => {
+    const bytes = await readBytes(request, uploadLimit)
+    const name = safeDecode(String(request.headers['x-file-name'] ?? '')) || 'file'
+
+    return json(response, 200, { upload: saveUpload(uploadsRoot, folder, name, bytes, now()) })
+  }
+
   const handlePanelApi = async (request: IncomingMessage, response: ServerResponse, url: URL) => {
     if (!isPanelRequestAllowed(request, settings)) {
       return json(response, 401, { error: 'unauthorized' })
@@ -844,11 +1003,7 @@ export function createApp(options: AppOptions): App {
       }
 
       if (parts[4] === 'uploads' && request.method === 'POST') {
-        const bytes = await readBytes(request, uploadLimit)
-        const name = safeDecode(String(request.headers['x-file-name'] ?? '')) || 'file'
-        const upload = saveUpload(uploadsRoot, session.id, name, bytes, now())
-
-        return json(response, 200, { upload })
+        return handleUpload(request, response, session.id)
       }
 
       if (parts[4] === 'rows' && request.method === 'GET') {
@@ -985,6 +1140,14 @@ export function createApp(options: AppOptions): App {
       }
     }
 
+    if (parts[2] === 'checks' && parts[3] !== undefined && parts[4] === 'dismiss' && request.method === 'POST') {
+      const isDone = dismissRun(store, safeDecode(parts[3]))
+
+      scheduleBroadcast()
+
+      return json(response, isDone ? 200 : 409, { ok: isDone })
+    }
+
     if (parts[2] === 'outbox' && parts[3] !== undefined && parts[4] === 'cancel' && request.method === 'POST') {
       const item = store.cancelQueued(parts[3], now())
 
@@ -1019,22 +1182,46 @@ export function createApp(options: AppOptions): App {
       return json(response, 200, { ok: true })
     }
 
-    if (url.pathname === '/api/panel/background-sessions' && request.method === 'POST') {
-      const { cwd, prompt } = (await readJson(request, PANEL_BODY_LIMIT)) as { cwd?: string; prompt?: string }
-      const isKnown = [...store.sessions.values()].some(session => session.repoRoot === cwd || session.cwd === cwd)
-      const trimmed = (prompt ?? '').trim()
+    if (url.pathname === '/api/panel/projects' && request.method === 'GET') {
+      return json(response, 200, { projects: catalog(url.searchParams.get('project')), prefixes: dispatcherSettings().prefixes })
+    }
 
-      if (cwd === undefined || !isKnown || trimmed === '') {
-        return json(response, 422, { error: 'invalid_session_request' })
+    if (url.pathname === '/api/panel/projects' && request.method === 'POST') {
+      const { path } = (await readJson(request, PANEL_BODY_LIMIT)) as { path?: unknown }
+      const found = typeof path === 'string' ? resolveProject(path) : null
+
+      if (found === null) {
+        return json(response, 422, { error: 'no_folder' })
       }
 
-      const started = await startBackground(cwd, trimmed, settings.modDir)
+      const stored = dispatcherSettings()
+      const project = describeProject(readProject(found), { ...stored, added: [...stored.added, found] })
 
-      if (started.id !== null) {
-        pin(started.id, true)
+      return json(response, 200, { project: { ...project, isHidden: false } })
+    }
+
+    if (url.pathname === '/api/panel/dispatcher' && request.method === 'POST') {
+      const parsed = parseSettings(await readJson(request, PANEL_BODY_LIMIT), dispatcherSettings())
+
+      if (parsed === null) {
+        return json(response, 422, { error: 'invalid_dispatcher' })
       }
 
-      return json(response, 200, started)
+      store.setMeta('dispatcher', JSON.stringify(parsed))
+
+      return json(response, 200, { projects: catalog(), prefixes: parsed.prefixes })
+    }
+
+    if (url.pathname === '/api/panel/dispatch' && request.method === 'POST') {
+      return handleDispatch(request, response)
+    }
+
+    if (url.pathname === '/api/panel/tasks' && request.method === 'POST') {
+      return handleTasks(request, response)
+    }
+
+    if (url.pathname === '/api/panel/task-uploads' && request.method === 'POST') {
+      return handleUpload(request, response, NEW_TASK_FOLDER)
     }
 
     if (parts[2] === 'asks' && parts[3] !== undefined && parts[4] === 'answer' && request.method === 'POST') {

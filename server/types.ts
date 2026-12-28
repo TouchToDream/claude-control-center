@@ -130,6 +130,7 @@ export type TestRun = {
   summary?: string | null
   tail?: string | null
   isBackground?: boolean
+  isDismissed?: boolean
 }
 
 export type RowKind = 'user' | 'assistant' | 'tool' | 'result' | 'notice' | 'peer'

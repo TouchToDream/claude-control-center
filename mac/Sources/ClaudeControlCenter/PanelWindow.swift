@@ -10,9 +10,11 @@ final class PanelWindow: NSPanel {
     ]
     private static let closeKey: UInt16 = 13
     private static let reloadKey: UInt16 = 15
+    private static let newTaskKey: UInt16 = 45
 
     var onHide: (() -> Void)?
     var onReload: (() -> Void)?
+    var onNewTask: (() -> Void)?
 
     init() {
         super.init(
@@ -61,6 +63,12 @@ final class PanelWindow: NSPanel {
 
         if event.keyCode == Self.reloadKey, flags == .command {
             onReload?()
+
+            return true
+        }
+
+        if event.keyCode == Self.newTaskKey, flags == .command {
+            onNewTask?()
 
             return true
         }

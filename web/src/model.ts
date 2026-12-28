@@ -92,7 +92,47 @@ export type Snapshot = {
   macAlerts?: MacAlertsView
   checks?: CheckView[]
   buttons?: QuickButton[]
+  taskGroups?: TaskGroup[]
 }
+
+export type TaskGroup = { id: string; at: number; sessions: { id: string; name: string }[] }
+
+export type Skill = { name: string; description: string }
+
+export type CatalogProject = {
+  path: string
+  name: string
+  hint: string
+  description: string
+  isWorktree: boolean
+  isHidden: boolean
+  isAdded: boolean
+  skills: Skill[]
+}
+
+export type TicketPrefix = { prefix: string; path: string }
+
+export type Catalog = { projects: CatalogProject[]; prefixes: TicketPrefix[] }
+
+export type DispatcherSettings = {
+  projects: Record<string, { isHidden: boolean; description: string }>
+  prefixes: TicketPrefix[]
+  added: string[]
+}
+
+export type PlannedSession = { project: string; name: string; skills: string[]; task: string }
+
+export type DispatchRequest = {
+  text: string
+  project: string | null
+  attachments: number
+  answers: { question: string; answer: string }[]
+}
+
+export type Dispatch =
+  | { kind: 'plan'; summary: string; sessions: PlannedSession[] }
+  | { kind: 'question'; question: string; options: string[] }
+  | { kind: 'manual'; message: string; sessions: PlannedSession[] }
 
 export type TimelineEntry = { sessionId: string; ts: number; status: Status }
 

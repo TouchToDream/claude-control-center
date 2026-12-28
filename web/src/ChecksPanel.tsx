@@ -1,6 +1,8 @@
 import { useState } from 'react'
+import { dismissCheck } from './api.ts'
 import { CHECK_LABEL, checkNote, checkState, projectChecks, runningLabel, STATE_LABEL } from './checks.ts'
 import type { CheckView } from './checks.ts'
+import { Icon } from './Icon.tsx'
 import { ago, duration } from './model.ts'
 import { RunBar } from './TestsBar.tsx'
 
@@ -27,6 +29,17 @@ function CheckRow({ run, clock }: { run: CheckView; clock: number }) {
         <span className="check-tool mono small muted ellipsis">{run.tool}</span>
         <span className={`check-state small check-state-${state}`}>{STATE_LABEL[state]}</span>
       </button>
+      {state !== 'running' && (
+        <button
+          type="button"
+          className="ghost check-dismiss"
+          aria-label={`Прибрати: ${CHECK_LABEL[run.kind]}`}
+          title="Прибрати до наступного запуску"
+          onClick={() => void dismissCheck(run.id).catch(() => {})}
+        >
+          <Icon name="close" />
+        </button>
+      )}
       {state === 'running' && <RunBar run={run} clock={clock} />}
       <div className="check-meta small muted">
         <span className="ellipsis">{live?.left ?? note ?? ''}</span>
@@ -44,7 +57,7 @@ export function ChecksPanel({ checks, repoRoot, clock }: { checks: readonly Chec
     <section className="checks" aria-label="Перевірки проєкту">
       <div className="side-title small muted">Перевірки</div>
       {rows.length === 0 ? (
-        <p className="small muted">У цьому проєкті тести, лінт і аналіз коду ще не запускали.</p>
+        <p className="small muted">У цьому проєкті немає свіжих запусків тестів, лінту чи аналізу коду.</p>
       ) : (
         rows.map(run => <CheckRow key={`${run.kind}-${run.id}`} run={run} clock={clock} />)
       )}

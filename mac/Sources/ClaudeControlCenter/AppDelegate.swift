@@ -15,10 +15,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isPlacing = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        hotKeys = HotKeyCenter { [weak self] in
-            self?.toggle()
+        hotKeys = HotKeyCenter { [weak self] action in
+            switch action {
+            case .panel: self?.toggle()
+            case .newTask: self?.showNewTask()
+            }
         }
-        hotKeys.register(Preferences.hotKey)
+
+        for action in HotKeyAction.allCases {
+            hotKeys.register(Preferences.hotKey(for: action), for: action)
+        }
 
         panel.contentView = web.view
         panel.delegate = self
@@ -27,6 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         panel.onReload = { [weak self] in
             self?.web.view.reload()
+        }
+        panel.onNewTask = { [weak self] in
+            self?.showNewTask()
         }
         web.load()
 
@@ -42,15 +51,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let model = SettingsModel(hotKeys: hotKeys, alerts: alerts)
 
-        model.onHotKeyChange = { [weak self] combo in
-            self?.statusMenu.update { $0.hotKey = combo }
+        model.onHotKeyChange = { [weak self] in
+            self?.statusMenu.update { $0.hotKeys = self?.hotKeys.current ?? [:] }
         }
         settings = SettingsWindowController(model: model)
 
         statusMenu = StatusMenu(
-            state: StatusMenuState(hotKey: Preferences.hotKey, launchAtLogin: LoginItem.isEnabled),
+            state: StatusMenuState(hotKeys: hotKeys.current, launchAtLogin: LoginItem.isEnabled),
             actions: StatusMenuActions(
                 openPanel: { [weak self] in self?.show(sessionId: nil, onlyIfNoDraft: true) },
+                openNewTask: { [weak self] in self?.showNewTask() },
                 openAlert: { [weak self] alert in self?.show(sessionId: alert.sessionId, onlyIfNoDraft: false) },
                 startService: { [weak self] in self?.startService() },
                 openSettings: { [weak self] in self?.settings.show() },
@@ -76,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         link.start()
         refreshNotificationState()
 
-        if Preferences.hotKey == nil {
+        if hotKeys.current[.panel] == nil {
             settings.show()
         }
     }
@@ -86,6 +96,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             switch PanelLink.parse(url) {
             case .open:
                 show(sessionId: nil, onlyIfNoDraft: true)
+            case .newTask:
+                showNewTask()
             case .session(let sessionId):
                 show(sessionId: sessionId, onlyIfNoDraft: false)
             case nil:
@@ -154,6 +166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         web.setShown(true)
+    }
+
+    func showNewTask() {
+        web.newTask()
+        show(sessionId: nil, onlyIfNoDraft: true)
     }
 
     func hide() {

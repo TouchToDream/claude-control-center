@@ -5,8 +5,10 @@ import { loadDraft } from './drafts.ts'
 import type { ServerMessage } from './api.ts'
 import { Header } from './Header.tsx'
 import type { OutboxItem, Row, Snapshot, TimelineEntry } from './model.ts'
-import { NewSessionDialog } from './NewSessionDialog.tsx'
-import { Overview } from './Overview.tsx'
+import { changeTask, currentTask, NEW_TASK, openTask, useTask } from './newTask.ts'
+import { NewTaskScreen } from './NewTaskScreen.tsx'
+import { findStarted } from './taskGroups.ts'
+import { Home } from './map/Home.tsx'
 import { nextSelection } from './selection.ts'
 import { SessionScreen } from './SessionScreen.tsx'
 import { latestOf } from './succession.ts'
@@ -36,7 +38,7 @@ function isPageInView(): boolean {
 
 function openRequested(sessionId: string | null, onlyIfNoDraft: boolean): void {
   const current = selectedFromHash()
-  const draft = current === null ? '' : loadDraft(browserStore(), current)
+  const draft = current === null ? '' : current === NEW_TASK ? currentTask().text : loadDraft(browserStore(), current)
   const next = nextSelection(current, sessionId, onlyIfNoDraft, draft)
 
   if (next !== current) {
@@ -50,6 +52,11 @@ function selectedFromHash(): string | null {
   return id === '' ? null : id
 }
 
+function showNewTask(project: string | null): void {
+  openTask(project)
+  location.hash = NEW_TASK
+}
+
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [isConnected, setIsConnected] = useState(false)
@@ -57,7 +64,6 @@ export function App() {
   const [rows, setRows] = useState<Row[]>([])
   const [outbox, setOutbox] = useState<OutboxItem[]>([])
   const [timeline, setTimeline] = useState<TimelineEntry[]>([])
-  const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null)
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false)
   const [isSessionsOpen, setIsSessionsOpen] = useState(false)
   const [clock, setClock] = useState(Date.now())
@@ -101,6 +107,7 @@ export function App() {
     () =>
       installAppBridge({
         onShow: openRequested,
+        onNewTask: () => showNewTask(null),
         onShown: isShown => {
           setIsAppShown(isShown)
 
@@ -142,7 +149,7 @@ export function App() {
     }
   }, [])
 
-  useEffect(() => report({ type: 'viewing', sessionId: selectedFromHash(), isVisible }), [selected, isVisible])
+  useEffect(() => report({ type: 'viewing', sessionId: selected === NEW_TASK ? null : selected, isVisible }), [selected, isVisible])
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 1000)
@@ -164,7 +171,7 @@ export function App() {
     setRows([])
     setOutbox([])
 
-    if (selected !== null) {
+    if (selected !== null && selected !== NEW_TASK) {
       void loadRows(selected).then(loaded => {
         setRows(loaded.rows)
         setOutbox(loaded.outbox)
@@ -173,7 +180,7 @@ export function App() {
   }, [selected])
 
   useEffect(() => {
-    if (isConnected && selected !== null) {
+    if (isConnected && selected !== null && selected !== NEW_TASK) {
       void loadRows(selected).then(loaded => {
         if (selected === selectedFromHash()) {
           setRows(current => mergeRows(current, loaded.rows))
@@ -195,6 +202,20 @@ export function App() {
       location.hash = latest
     }
   }, [snapshot, selected])
+
+  const task = useTask()
+
+  useEffect(() => {
+    const started = snapshot === null || task.opening === null ? null : findStarted(snapshot.sessions, task.opening)
+
+    if (started !== null) {
+      changeTask({ opening: null })
+
+      if (selectedFromHash() === NEW_TASK) {
+        location.hash = started
+      }
+    }
+  }, [snapshot, task.opening])
 
   const session = useMemo(
     () => snapshot?.sessions.find(candidate => candidate.id === selected) ?? null,
@@ -228,11 +249,24 @@ export function App() {
           selected={selected}
           clock={clock}
           onOpen={open}
-          onNewSession={setNewSessionCwd}
+          onNewTask={project => {
+            setIsSessionsOpen(false)
+            showNewTask(project)
+          }}
+          isNewTaskOpen={selected === NEW_TASK}
         />
         <main className="main">
-          {session === null ? (
-            <Overview snapshot={snapshot} timeline={timeline} clock={clock} onOpen={open} />
+          {selected === NEW_TASK ? (
+            <NewTaskScreen task={task} focusRequest={focusRequest} />
+          ) : session === null ? (
+            <Home
+              snapshot={snapshot}
+              timeline={timeline}
+              clock={clock}
+              isVisible={!IS_IN_APP || isAppShown}
+              onOpen={open}
+              onNewTask={showNewTask}
+            />
           ) : (
             <SessionScreen
               key={session.id}
@@ -248,9 +282,6 @@ export function App() {
         </main>
       </div>
       {isNotificationsOpen && <NotificationsDialog macAlerts={snapshot.macAlerts} onClose={() => setIsNotificationsOpen(false)} />}
-      {newSessionCwd !== null && (
-        <NewSessionDialog cwd={newSessionCwd} onClose={() => setNewSessionCwd(null)} />
-      )}
     </div>
   )
 }
